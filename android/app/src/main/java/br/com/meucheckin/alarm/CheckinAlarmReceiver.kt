@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.Intent
 import br.com.meucheckin.automation.CheckinManager
 import br.com.meucheckin.automation.CheckinScheduler
+import br.com.meucheckin.automation.GeofenceManager
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.SecureSessionStore
 import br.com.meucheckin.data.local.CheckinLogStore
+import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,11 @@ class CheckinAlarmReceiver : BroadcastReceiver() {
                 if (Intent.ACTION_BOOT_COMPLETED == action) {
                     CheckinScheduler.iniciarAgendamentos(context)
                     CheckinManager.reagendarAlarmes(context)
+                    // Re-registra geofence se estava ativo
+                    val locationStore = LocationCheckinStore(context)
+                    if (locationStore.isEnabled()) {
+                        GeofenceManager.registrar(context)
+                    }
                 } else if ("br.com.meucheckin.ACTION_EXECUTE_CHECKIN" == action) {
                     if (api.hasSavedCredentials()) {
                         CheckinManager.tentarCheckin(context, api, alarmStore, logStore, forcarSeHouverTreino = false)

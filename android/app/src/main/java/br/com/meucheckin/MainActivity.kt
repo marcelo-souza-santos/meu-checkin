@@ -19,9 +19,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import br.com.meucheckin.automation.CheckinManager
 import br.com.meucheckin.automation.CheckinScheduler
+import br.com.meucheckin.automation.GeofenceManager
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.SecureSessionStore
 import br.com.meucheckin.data.local.CheckinLogStore
+import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.data.repository.CheckinRepositoryImpl
 import br.com.meucheckin.ui.screens.ClockAlarmsScreen
@@ -41,13 +43,26 @@ class MainActivity : ComponentActivity() {
         val api = ApiClient(secureStore)
         val alarmStore = TrainingAlarmStore(applicationContext)
         val logStore = CheckinLogStore(applicationContext)
-        val repository = CheckinRepositoryImpl(api, alarmStore, logStore)
+        val locationStore = LocationCheckinStore(applicationContext)
+        val repository = CheckinRepositoryImpl(api, alarmStore, logStore, locationStore)
 
         CheckinScheduler.iniciarAgendamentos(applicationContext)
         CheckinManager.reagendarAlarmes(applicationContext)
 
+        // Se check-in por localização estiver ativo, re-registra geofence e checa imediatamente se está no local
+        if (locationStore.isEnabled() && GeofenceManager.temPermissaoLocalizacao(applicationContext)) {
+            GeofenceManager.registrar(applicationContext)
+            GeofenceManager.verificarEExecutarSeNoLocal(applicationContext, "AppOpen")
+        }
+
         setContent {
             val context = LocalContext.current
+            val vm: MainViewModel = viewModel(factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>) =
+                    MainViewModel(repository, api, alarmStore, logStore, locationStore) as T
+            })
+
             var notificationPermissionGranted by remember {
                 mutableStateOf(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -69,14 +84,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Estado de permissão de localização
+            var hasLocationPermission by remember {
+                mutableStateOf(GeofenceManager.temPermissaoLocalizacao(context))
+            }
+
+            // Launcher para permissão de localização em background
+            val backgroundLocationLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { _ ->
+                hasLocationPermission = GeofenceManager.temPermissaoLocalizacao(context)
+                if (hasLocationPermission) {
+                    vm.toggleLocationCheckin(true, context)
+                    GeofenceManager.verificarEExecutarSeNoLocal(context, "PermissionGranted")
+                }
+            }
+
+            // Launcher para permissão de localização em primeiro plano (fine)
+            val fineLocationLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    } else {
+                        hasLocationPermission = true
+                        vm.toggleLocationCheckin(true, context)
+                        GeofenceManager.verificarEExecutarSeNoLocal(context, "PermissionGranted")
+                    }
+                }
+            }
+
             MeuCheckinTheme {
                 Surface(Modifier.fillMaxSize(), color = ClockDarkBackground) {
-                    val vm: MainViewModel = viewModel(factory = object : ViewModelProvider.Factory {
-                        @Suppress("UNCHECKED_CAST")
-                        override fun <T : ViewModel> create(modelClass: Class<T>) =
-                            MainViewModel(repository, api, alarmStore, logStore) as T
-                    })
-
                     when (vm.state) {
                         UiState.Login -> LoginScreen(vm.error) { email, pass ->
                             vm.login(email, pass, context)
@@ -88,11 +128,22 @@ class MainActivity : ComponentActivity() {
                             availableTreinos = vm.availableTreinos,
                             isExecuting = vm.isExecutingAction,
                             feedback = vm.actionFeedback,
+                            locationCheckinEnabled = vm.locationCheckinEnabled,
+                            hasLocationPermission = hasLocationPermission,
                             onToggleAlarm = { id, en -> vm.toggleAlarm(id, en, context) },
                             onSaveAlarm = { alarm -> vm.saveAlarm(alarm, context) },
                             onDeleteAlarm = { id -> vm.deleteAlarm(id, context) },
                             onTestCheckin = { vm.testarCheckinAgora(context) },
-                            onLogout = vm::logout
+                            onLogout = vm::logout,
+                            onToggleLocationCheckin = { en ->
+                                vm.toggleLocationCheckin(en, context)
+                                if (en) {
+                                    GeofenceManager.verificarEExecutarSeNoLocal(context, "ToggleOn")
+                                }
+                            },
+                            onRequestLocationPermission = {
+                                fineLocationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            }
                         )
                     }
                 }

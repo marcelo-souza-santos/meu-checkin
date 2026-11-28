@@ -7,9 +7,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import br.com.meucheckin.automation.CheckinManager
+import br.com.meucheckin.automation.GeofenceManager
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.AuthException
 import br.com.meucheckin.data.local.CheckinLogStore
+import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.data.repository.CheckinRepository
 import br.com.meucheckin.domain.model.AlunoPerfil
@@ -24,7 +26,8 @@ class MainViewModel(
     private val repository: CheckinRepository,
     private val api: ApiClient,
     private val alarmStore: TrainingAlarmStore,
-    private val logStore: CheckinLogStore
+    private val logStore: CheckinLogStore,
+    private val locationStore: LocationCheckinStore
 ) : ViewModel() {
 
     var state by mutableStateOf<UiState>(if (repository.hasSavedCredentials()) UiState.Loading else UiState.Login)
@@ -41,11 +44,14 @@ class MainViewModel(
         private set
     var actionFeedback by mutableStateOf<String?>(null)
         private set
+    var locationCheckinEnabled by mutableStateOf(false)
+        private set
 
     init {
         if (state is UiState.Loading) {
             verificarSessao()
         }
+        locationCheckinEnabled = locationStore.isEnabled()
     }
 
     private fun verificarSessao() {
@@ -124,6 +130,16 @@ class MainViewModel(
     fun logout() {
         repository.logout()
         state = UiState.Login
+    }
+
+    fun toggleLocationCheckin(enabled: Boolean, context: Context) {
+        locationStore.setEnabled(enabled)
+        locationCheckinEnabled = enabled
+        if (enabled) {
+            GeofenceManager.registrar(context)
+        } else {
+            GeofenceManager.cancelar(context)
+        }
     }
 }
 

@@ -2,9 +2,11 @@ package br.com.meucheckin.data.repository
 
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.local.CheckinLogStore
+import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.domain.model.AlunoPerfil
 import br.com.meucheckin.domain.model.CheckinLog
+import br.com.meucheckin.domain.model.LocationCheckin
 import br.com.meucheckin.domain.model.TrainingAlarm
 import br.com.meucheckin.domain.model.TreinoOpcao
 import org.json.JSONObject
@@ -12,7 +14,8 @@ import org.json.JSONObject
 class CheckinRepositoryImpl(
     private val api: ApiClient,
     private val alarmStore: TrainingAlarmStore,
-    private val logStore: CheckinLogStore
+    private val logStore: CheckinLogStore,
+    private val locationStore: LocationCheckinStore
 ) : CheckinRepository {
 
     override fun hasSavedCredentials(): Boolean = api.hasSavedCredentials()
@@ -109,5 +112,11 @@ class CheckinRepositoryImpl(
     }
 
     override fun getLogs(): List<CheckinLog> = logStore.getLogs()
+
+    // Location check-in (geofence)
+    override fun getLocationCheckin(): LocationCheckin = locationStore.get()
+    override fun saveLocationCheckin(checkin: LocationCheckin) = locationStore.save(checkin)
+    override fun isLocationCheckinEnabled(): Boolean = locationStore.isEnabled()
+    override fun setLocationCheckinEnabled(enabled: Boolean) = locationStore.setEnabled(enabled)
 }
 

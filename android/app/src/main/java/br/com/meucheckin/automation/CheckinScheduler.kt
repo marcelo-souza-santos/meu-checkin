@@ -5,6 +5,7 @@ import androidx.work.*
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.SecureSessionStore
 import br.com.meucheckin.data.local.CheckinLogStore
+import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import java.util.concurrent.TimeUnit
 
@@ -26,7 +27,13 @@ class CheckinWorker(
         // 1. Reagenda alarmes exatos
         CheckinManager.reagendarAlarmes(context)
 
-        // 2. Tenta check-in se estiver no dia/horário de algum alarme configurado
+        // 2. Se o check-in por localização estiver ativo, verifica se o usuário está na academia
+        val locationStore = LocationCheckinStore(context)
+        if (locationStore.isEnabled()) {
+            GeofenceManager.verificarEExecutarSeNoLocal(context, "CheckinSafetyWorker")
+        }
+
+        // 3. Tenta check-in se estiver no dia/horário de algum alarme configurado
         CheckinManager.tentarCheckin(context, api, alarmStore, logStore, forcarSeHouverTreino = false)
 
         return Result.success()

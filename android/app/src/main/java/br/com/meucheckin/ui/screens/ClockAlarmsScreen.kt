@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import br.com.meucheckin.domain.model.AlunoPerfil
 import br.com.meucheckin.domain.model.TrainingAlarm
 import br.com.meucheckin.domain.model.TreinoOpcao
+import br.com.meucheckin.ui.components.LocationCheckinCard
 import br.com.meucheckin.ui.components.NativeClockCard
 import br.com.meucheckin.ui.components.SelectTreinoDialog
 import br.com.meucheckin.ui.theme.*
@@ -31,11 +32,15 @@ fun ClockAlarmsScreen(
     availableTreinos: List<TreinoOpcao>,
     isExecuting: Boolean,
     feedback: String?,
+    locationCheckinEnabled: Boolean,
+    hasLocationPermission: Boolean,
     onToggleAlarm: (String, Boolean) -> Unit,
     onSaveAlarm: (TrainingAlarm) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onTestCheckin: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onToggleLocationCheckin: (Boolean) -> Unit,
+    onRequestLocationPermission: () -> Unit
 ) {
     var expandedAlarmId by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -51,12 +56,27 @@ fun ClockAlarmsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(
-                            "Check-in Automático",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = ClockTextLight
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Check-in Automático",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp,
+                                color = ClockTextLight
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                color = ClockChipBg,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    "v2.1",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ClockPillBlue,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (perfil != null) {
                             Text(
                                 "${perfil.nome} • Faixa ${perfil.faixa} (${perfil.graus}º grau)" +
@@ -120,6 +140,19 @@ fun ClockAlarmsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Seção: Check-in por Localização
+            item {
+                Spacer(Modifier.height(4.dp))
+                LocationCheckinCard(
+                    enabled = locationCheckinEnabled,
+                    hasPermission = hasLocationPermission,
+                    onToggle = onToggleLocationCheckin,
+                    onRequestPermission = onRequestLocationPermission
+                )
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = ClockTextDim.copy(alpha = 0.2f))
+            }
+
             if (feedback != null) {
                 item {
                     Card(
@@ -210,6 +243,18 @@ fun ClockAlarmsScreen(
             }
 
             item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "Meu Check-in v2.1",
+                        fontSize = 12.sp,
+                        color = ClockTextDim
+                    )
+                }
                 Spacer(Modifier.height(80.dp))
             }
         }
@@ -249,4 +294,3 @@ fun ClockAlarmsScreen(
         )
     }
 }
-
