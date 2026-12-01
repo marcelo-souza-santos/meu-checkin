@@ -4,21 +4,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import br.com.meucheckin.automation.CheckinManager
-import br.com.meucheckin.data.ApiClient
-import br.com.meucheckin.data.SecureSessionStore
-import br.com.meucheckin.data.local.CheckinLogStore
-import br.com.meucheckin.data.local.TrainingAlarmStore
+import br.com.meucheckin.automation.GeofenceManager
+import br.com.meucheckin.data.local.LocationCheckinStore
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /**
- * Recebe eventos de geofence ENTER ou DWELL na região da academia.
- * Executa imediatamente o check-in automático sem delays longos
- * para evitar que o Android encerre o processo do BroadcastReceiver.
+ * Recebe eventos de geofence, abertura/fechamento de janelas de treino
+ * e disparo do check-in humanizado no horário sorteado.
  */
 class GeofenceBroadcastReceiver : BroadcastReceiver() {
     companion object {
@@ -26,48 +19,50 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val event = GeofencingEvent.fromIntent(intent)
-        if (event == null) {
-            Log.w(TAG, "GeofencingEvent nulo, ignorando")
-            return
-        }
-        if (event.hasError()) {
-            Log.e(TAG, "Erro no evento de geofence: ${event.errorCode}")
-            return
-        }
+        when (intent.action) {
+            GeofenceManager.ACTION_WINDOW_START -> {
+                Log.i(TAG, "Início da janela de validação de treino (-15 min). Ativando monitoramento...")
+                val pendingResult = goAsync()
+                GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+                GeofenceManager.verificarEExecutarSeNoLocal(context, "WindowStart") { _, _ ->
+                    pendingResult.finish()
+                }
+            }
 
-        val trans = event.geofenceTransition
-        if (trans != Geofence.GEOFENCE_TRANSITION_ENTER && trans != Geofence.GEOFENCE_TRANSITION_DWELL) {
-            Log.d(TAG, "Transição ignorada: $trans")
-            return
-        }
+            GeofenceManager.ACTION_WINDOW_END -> {
+                Log.i(TAG, "Fim da janela de validação de treino (+15 min). Desligando monitoramento...")
+                LocationCheckinStore(context).clearPendingCheckin()
+                GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+            }
 
-        Log.i(TAG, "Chegada na academia detectada (transição: $trans)! Executando check-in imediatamente...")
+            GeofenceManager.ACTION_EXECUTE_LOCATION_CHECKIN -> {
+                Log.i(TAG, "Horário humanizado atingido! Validando presença e executando check-in...")
+                val pendingResult = goAsync()
+                GeofenceManager.executarCheckinHumanizado(context) { _, _ ->
+                    pendingResult.finish()
+                }
+            }
 
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val secureStore = SecureSessionStore(context)
-                val api = ApiClient(secureStore)
-
-                if (!api.hasSavedCredentials()) {
-                    Log.w(TAG, "Sem credenciais salvas, abortando check-in por geofence")
-                    return@launch
+            GeofenceManager.ACTION_GEOFENCE_EVENT -> {
+                val event = GeofencingEvent.fromIntent(intent)
+                if (event == null) {
+                    Log.w(TAG, "GeofencingEvent nulo, ignorando")
+                    return
+                }
+                if (event.hasError()) {
+                    Log.e(TAG, "Erro no evento de geofence: ${event.errorCode}")
+                    return
                 }
 
-                val alarmStore = TrainingAlarmStore(context)
-                val logStore = CheckinLogStore(context)
+                val trans = event.geofenceTransition
+                if (trans != Geofence.GEOFENCE_TRANSITION_ENTER && trans != Geofence.GEOFENCE_TRANSITION_DWELL) {
+                    Log.d(TAG, "Transição ignorada: $trans")
+                    return
+                }
 
-                Log.i(TAG, "Executando tentarCheckin(forcarSeHouverTreino=true) por geofence...")
-                val (ok, msg) = CheckinManager.tentarCheckin(
-                    context, api, alarmStore, logStore,
-                    forcarSeHouverTreino = true
-                )
-                Log.i(TAG, "Resultado do check-in por geofence: sucesso=$ok, mensagem=$msg")
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro no check-in por geofence: ${e.message}", e)
-            } finally {
-                pendingResult.finish()
+                val dwellConfirmado = (trans == Geofence.GEOFENCE_TRANSITION_DWELL)
+                Log.i(TAG, "Chegada na academia detectada (transição=$trans, dwell=$dwellConfirmado)! Agendando check-in humanizado...")
+                GeofenceManager.agendarCheckinHumanizado(context, dwellConfirmado = dwellConfirmado)
             }
         }
     }

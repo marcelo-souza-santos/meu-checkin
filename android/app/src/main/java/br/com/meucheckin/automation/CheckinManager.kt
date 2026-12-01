@@ -9,6 +9,7 @@ import br.com.meucheckin.alarm.CheckinAlarmReceiver
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.local.CheckinLogStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
+import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.domain.model.TrainingAlarm
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -17,11 +18,28 @@ import java.util.Locale
 
 sealed interface CheckinElegibilidade {
     data class Cancelado(val motivo: String) : CheckinElegibilidade
-    data class JaRealizado(val mensagem: String) : CheckinElegibilidade
+    data class JaRealizado(
+        val mensagem: String,
+        val scheduleId: Int = 0,
+        val dataTreino: String = ""
+    ) : CheckinElegibilidade
     data class SemAlarme(val motivo: String) : CheckinElegibilidade
     data class JanelaFechada(val motivo: String) : CheckinElegibilidade
     data class AguardandoHorario(val minutosRestantes: Long) : CheckinElegibilidade
     data class ProntoParaCheckin(val scheduleId: Int, val dataTreino: String, val desc: String) : CheckinElegibilidade
+}
+
+sealed interface CheckinExecucaoResultado {
+    data class Sucesso(
+        val mensagem: String,
+        val scheduleId: Int,
+        val dataTreino: String,
+        val desc: String,
+        val jaRealizadoAntes: Boolean
+    ) : CheckinExecucaoResultado
+
+    data class FalhaTemporaria(val motivo: String) : CheckinExecucaoResultado
+    data class FalhaDefinitiva(val motivo: String) : CheckinExecucaoResultado
 }
 
 object CheckinManager {
@@ -75,7 +93,11 @@ object CheckinManager {
         }
 
         if (jaFeito) {
-            return CheckinElegibilidade.JaRealizado("Check-in já foi realizado para $desc!")
+            return CheckinElegibilidade.JaRealizado(
+                mensagem = "Check-in já foi realizado para $desc!",
+                scheduleId = scheduleId,
+                dataTreino = dataTreino
+            )
         }
 
         val alarmeCorrespondente = alarmesAtivos.find { alarme ->
@@ -114,20 +136,44 @@ object CheckinManager {
         logStore: CheckinLogStore,
         forcarSeHouverTreino: Boolean = false
     ): Pair<Boolean, String> {
+        return when (val res = tentarCheckinDetalhado(context, api, alarmStore, logStore, forcarSeHouverTreino, notificar = true)) {
+            is CheckinExecucaoResultado.Sucesso -> true to res.mensagem
+            is CheckinExecucaoResultado.FalhaTemporaria -> false to res.motivo
+            is CheckinExecucaoResultado.FalhaDefinitiva -> false to res.motivo
+        }
+    }
+
+    /**
+     * Versão detalhada que distingue falha temporária (rede/janela ainda fechada) de definitiva,
+     * permitindo que o módulo de localização controle retentativas e notificações específicas.
+     */
+    fun tentarCheckinDetalhado(
+        context: Context,
+        api: ApiClient,
+        alarmStore: TrainingAlarmStore,
+        logStore: CheckinLogStore,
+        forcarSeHouverTreino: Boolean = false,
+        notificar: Boolean = true
+    ): CheckinExecucaoResultado {
         val painel = try {
             api.get("/api/checkins-treino")
         } catch (e: Exception) {
-            return false to "Erro de conexão com a API: ${e.message}"
+            val msg = "Erro de conexão com a API: ${e.message}"
+            if (notificar) Notifier.notificarErroCheckin(context, msg)
+            return CheckinExecucaoResultado.FalhaTemporaria(msg)
         }
+
+        // Atualiza cache local de horários sempre que consultar o painel
+        runCatching { TreinoScheduleStore(context).saveFromPainel(painel) }
 
         val todosSlots = extrairTodosSlots(painel)
         if (todosSlots.isEmpty()) {
-            return false to "Nenhum treino disponível no momento na plataforma."
+            return CheckinExecucaoResultado.FalhaDefinitiva("Nenhum treino disponível no momento na plataforma.")
         }
 
         val alarmesAtivos = alarmStore.getAlarms().filter { it.enabled }
         if (alarmesAtivos.isEmpty() && !forcarSeHouverTreino) {
-            return false to "Nenhum alarme de treino está ativado no aplicativo."
+            return CheckinExecucaoResultado.FalhaDefinitiva("Nenhum alarme de treino está ativado no aplicativo.")
         }
 
         // Procura entre os slots disponíveis aquele que casa com os alarmes ativos
@@ -144,12 +190,24 @@ object CheckinManager {
         }
 
         when (val resultado = melhorResultado ?: CheckinElegibilidade.SemAlarme("Nenhum treino compatível encontrado")) {
-            is CheckinElegibilidade.Cancelado -> return false to resultado.motivo
-            is CheckinElegibilidade.JaRealizado -> return true to resultado.mensagem
-            is CheckinElegibilidade.SemAlarme -> return false to resultado.motivo
-            is CheckinElegibilidade.JanelaFechada -> return false to resultado.motivo
+            is CheckinElegibilidade.Cancelado ->
+                return CheckinExecucaoResultado.FalhaDefinitiva(resultado.motivo)
+            is CheckinElegibilidade.JaRealizado ->
+                return CheckinExecucaoResultado.Sucesso(
+                    mensagem = resultado.mensagem,
+                    scheduleId = resultado.scheduleId,
+                    dataTreino = resultado.dataTreino,
+                    desc = resultado.mensagem,
+                    jaRealizadoAntes = true
+                )
+            is CheckinElegibilidade.SemAlarme ->
+                return CheckinExecucaoResultado.FalhaDefinitiva(resultado.motivo)
+            is CheckinElegibilidade.JanelaFechada ->
+                return CheckinExecucaoResultado.FalhaTemporaria(resultado.motivo)
             is CheckinElegibilidade.AguardandoHorario ->
-                return false to "Aguardando horário estimado de check-in (~${resultado.minutosRestantes} min restantes)."
+                return CheckinExecucaoResultado.FalhaDefinitiva(
+                    "Aguardando horário estimado de check-in (~${resultado.minutosRestantes} min restantes)."
+                )
             is CheckinElegibilidade.ProntoParaCheckin -> {
                 val body = JSONObject().apply {
                     put("schedule_id", resultado.scheduleId)
@@ -159,20 +217,33 @@ object CheckinManager {
                 val postResult = try {
                     api.postAuthenticated("/api/checkins-treino", body)
                 } catch (e: Exception) {
-                    return false to "Falha ao enviar check-in: ${e.message}"
+                    val msg = "Falha ao enviar check-in: ${e.message}"
+                    logStore.addLog(resultado.scheduleId, resultado.desc, false, msg)
+                    if (notificar) Notifier.notificarErroCheckin(context, msg)
+                    return CheckinExecucaoResultado.FalhaTemporaria(msg)
                 }
 
                 val confirmou = (postResult.first in 200..299) || verificarConfirmacao(postResult.second, resultado.scheduleId)
 
                 if (confirmou) {
                     logStore.addLog(resultado.scheduleId, resultado.desc, true, "Check-in automático realizado com sucesso!")
-                    Notifier.notify(context, "Check-in Confirmado! 🥋", resultado.desc, true)
-                    return true to "Check-in realizado com sucesso para ${resultado.desc}!"
+                    if (notificar) Notifier.notificarCheckinRealizado(context, resultado.desc)
+                    return CheckinExecucaoResultado.Sucesso(
+                        mensagem = "Check-in realizado com sucesso para ${resultado.desc}!",
+                        scheduleId = resultado.scheduleId,
+                        dataTreino = resultado.dataTreino,
+                        desc = resultado.desc,
+                        jaRealizadoAntes = false
+                    )
                 } else {
-                    val erroMsg = "API recusou com HTTP ${postResult.first}: ${postResult.second}"
-                    logStore.addLog(resultado.scheduleId, resultado.desc, false, erroMsg)
-                    Notifier.notify(context, "Falha no Check-in ⚠️", erroMsg, false)
-                    return false to erroMsg
+                    val erroMsg = "API recusou com HTTP ${postResult.first}"
+                    logStore.addLog(resultado.scheduleId, resultado.desc, false, "$erroMsg: ${postResult.second}")
+                    if (notificar) Notifier.notificarErroCheckin(context, erroMsg)
+                    return if (postResult.first >= 500 || postResult.first == 429 || postResult.first == 0) {
+                        CheckinExecucaoResultado.FalhaTemporaria(erroMsg)
+                    } else {
+                        CheckinExecucaoResultado.FalhaDefinitiva(erroMsg)
+                    }
                 }
             }
         }

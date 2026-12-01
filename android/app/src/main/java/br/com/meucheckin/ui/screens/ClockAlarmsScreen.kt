@@ -34,6 +34,7 @@ fun ClockAlarmsScreen(
     feedback: String?,
     locationCheckinEnabled: Boolean,
     hasLocationPermission: Boolean,
+    locationStatusText: String,
     onToggleAlarm: (String, Boolean) -> Unit,
     onSaveAlarm: (TrainingAlarm) -> Unit,
     onDeleteAlarm: (String) -> Unit,
@@ -69,7 +70,7 @@ fun ClockAlarmsScreen(
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    "v2.1",
+                                    "v2.2",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = ClockPillBlue,
@@ -146,6 +147,7 @@ fun ClockAlarmsScreen(
                 LocationCheckinCard(
                     enabled = locationCheckinEnabled,
                     hasPermission = hasLocationPermission,
+                    statusText = locationStatusText,
                     onToggle = onToggleLocationCheckin,
                     onRequestPermission = onRequestLocationPermission
                 )
@@ -250,7 +252,7 @@ fun ClockAlarmsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        "Meu Check-in v2.1",
+                        "Meu Check-in v2.2",
                         fontSize = 12.sp,
                         color = ClockTextDim
                     )

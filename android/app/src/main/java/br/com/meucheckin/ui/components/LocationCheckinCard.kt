@@ -15,12 +15,13 @@ import br.com.meucheckin.ui.theme.*
 
 /**
  * Card visual para a funcionalidade de check-in automático por localização.
- * Exibe um toggle ON/OFF com status e informações da academia.
+ * Exibe status da janela ativa, economia de bateria ou check-in humanizado agendado.
  */
 @Composable
 fun LocationCheckinCard(
     enabled: Boolean,
     hasPermission: Boolean,
+    statusText: String,
     onToggle: (Boolean) -> Unit,
     onRequestPermission: () -> Unit
 ) {
@@ -60,7 +61,7 @@ fun LocationCheckinCard(
                 Text(
                     when {
                         !hasPermission && enabled -> "⚠️ Permissão de localização necessária"
-                        enabled -> "📡 Monitorando chegada na academia"
+                        enabled -> statusText.ifBlank { "📡 Monitorando janelas de treino" }
                         else -> "Desativado"
                     },
                     fontSize = 12.sp,
@@ -73,7 +74,7 @@ fun LocationCheckinCard(
                 if (enabled && hasPermission) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "Ao chegar na academia, o check-in será feito automaticamente no treino do momento",
+                        "Validação 15 min antes/depois do treino • Check-in humanizado (1–15 min) no horário da aula",
                         fontSize = 11.sp,
                         color = ClockTextDim
                     )

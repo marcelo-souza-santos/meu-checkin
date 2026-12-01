@@ -46,6 +46,8 @@ class MainViewModel(
         private set
     var locationCheckinEnabled by mutableStateOf(false)
         private set
+    var locationStatusText by mutableStateOf("")
+        private set
 
     init {
         if (state is UiState.Loading) {
@@ -82,7 +84,11 @@ class MainViewModel(
                     availableTreinos = repository.getTreinosDisponiveis()
                 }
                 alarms = repository.getAlarms()
-                withContext(Dispatchers.IO) { CheckinManager.reagendarAlarmes(context) }
+                withContext(Dispatchers.IO) {
+                    CheckinManager.reagendarAlarmes(context)
+                    GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+                }
+                refreshLocationStatus(context)
                 state = UiState.Alarms
             } catch (e: Exception) {
                 error = e.message ?: "Erro no login"
@@ -124,6 +130,7 @@ class MainViewModel(
             }
             isExecutingAction = false
             actionFeedback = if (ok) "✅ $msg" else "⚠️ $msg"
+            refreshLocationStatus(context)
         }
     }
 
@@ -135,11 +142,12 @@ class MainViewModel(
     fun toggleLocationCheckin(enabled: Boolean, context: Context) {
         locationStore.setEnabled(enabled)
         locationCheckinEnabled = enabled
-        if (enabled) {
-            GeofenceManager.registrar(context)
-        } else {
-            GeofenceManager.cancelar(context)
-        }
+        GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+        refreshLocationStatus(context)
+    }
+
+    fun refreshLocationStatus(context: Context) {
+        locationCheckinEnabled = locationStore.isEnabled()
+        locationStatusText = GeofenceManager.descreverStatusLocalizacao(context)
     }
 }
-

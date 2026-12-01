@@ -39,6 +39,9 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="br.com.meucheckin.ACTION_GEOFENCE_EVENT" />
+                <action android:name="br.com.meucheckin.ACTION_LOCATION_WINDOW_START" />
+                <action android:name="br.com.meucheckin.ACTION_LOCATION_WINDOW_END" />
+                <action android:name="br.com.meucheckin.ACTION_EXECUTE_LOCATION_CHECKIN" />
             </intent-filter>
         </receiver>
     </application>

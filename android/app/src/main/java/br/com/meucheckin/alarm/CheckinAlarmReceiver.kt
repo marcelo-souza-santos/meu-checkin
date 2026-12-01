@@ -30,10 +30,10 @@ class CheckinAlarmReceiver : BroadcastReceiver() {
                 if (Intent.ACTION_BOOT_COMPLETED == action) {
                     CheckinScheduler.iniciarAgendamentos(context)
                     CheckinManager.reagendarAlarmes(context)
-                    // Re-registra geofence se estava ativo
+                    // Re-sincroniza janela de localização se estava ativo
                     val locationStore = LocationCheckinStore(context)
                     if (locationStore.isEnabled()) {
-                        GeofenceManager.registrar(context)
+                        GeofenceManager.sincronizarMonitoramentoPorJanela(context)
                     }
                 } else if ("br.com.meucheckin.ACTION_EXECUTE_CHECKIN" == action) {
                     if (api.hasSavedCredentials()) {

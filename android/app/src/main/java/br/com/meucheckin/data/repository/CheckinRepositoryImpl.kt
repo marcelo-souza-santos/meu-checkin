@@ -4,6 +4,7 @@ import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.local.CheckinLogStore
 import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
+import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.domain.model.AlunoPerfil
 import br.com.meucheckin.domain.model.CheckinLog
 import br.com.meucheckin.domain.model.LocationCheckin
@@ -15,7 +16,8 @@ class CheckinRepositoryImpl(
     private val api: ApiClient,
     private val alarmStore: TrainingAlarmStore,
     private val logStore: CheckinLogStore,
-    private val locationStore: LocationCheckinStore
+    private val locationStore: LocationCheckinStore,
+    private val scheduleStore: TreinoScheduleStore? = null
 ) : CheckinRepository {
 
     override fun hasSavedCredentials(): Boolean = api.hasSavedCredentials()
@@ -55,6 +57,7 @@ class CheckinRepositoryImpl(
     override fun getTreinosDisponiveis(): List<TreinoOpcao> {
         return try {
             val painel = api.get("/api/checkins-treino")
+            scheduleStore?.saveFromPainel(painel)
             val lista = mutableListOf<TreinoOpcao>()
 
             fun extrair(obj: JSONObject?) {
