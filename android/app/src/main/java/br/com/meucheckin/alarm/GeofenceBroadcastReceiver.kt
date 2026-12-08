@@ -61,8 +61,15 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
                 }
 
                 val dwellConfirmado = (trans == Geofence.GEOFENCE_TRANSITION_DWELL)
-                Log.i(TAG, "Chegada na academia detectada (transição=$trans, dwell=$dwellConfirmado)! Agendando check-in humanizado...")
-                GeofenceManager.agendarCheckinHumanizado(context, dwellConfirmado = dwellConfirmado)
+                Log.i(TAG, "Evento geofence recebido (transição=$trans, dwell=$dwellConfirmado).")
+                val pendingResult = goAsync()
+                GeofenceManager.agendarCheckinHumanizado(
+                    context = context,
+                    dwellConfirmado = dwellConfirmado,
+                    leituraJaConfirmada = dwellConfirmado
+                ) {
+                    pendingResult.finish()
+                }
             }
         }
     }

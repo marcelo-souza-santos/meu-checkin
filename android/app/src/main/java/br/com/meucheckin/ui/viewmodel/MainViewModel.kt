@@ -15,6 +15,7 @@ import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.data.repository.CheckinRepository
 import br.com.meucheckin.domain.model.AlunoPerfil
+import br.com.meucheckin.domain.model.LocationTreinoConfig
 import br.com.meucheckin.domain.model.TrainingAlarm
 import br.com.meucheckin.domain.model.TreinoOpcao
 import br.com.meucheckin.ui.state.UiState
@@ -48,12 +49,18 @@ class MainViewModel(
         private set
     var locationStatusText by mutableStateOf("")
         private set
+    var locationTreinos by mutableStateOf<List<LocationTreinoConfig>>(emptyList())
+        private set
+    var showHowToUse by mutableStateOf(false)
+        private set
 
     init {
         if (state is UiState.Loading) {
             verificarSessao()
         }
         locationCheckinEnabled = locationStore.isEnabled()
+        locationTreinos = repository.getLocationTreinos()
+        showHowToUse = repository.hasSavedCredentials() && !locationStore.isGuiaV23Visto()
     }
 
     private fun verificarSessao() {
@@ -65,6 +72,7 @@ class MainViewModel(
                     availableTreinos = repository.getTreinosDisponiveis()
                 }
                 alarms = repository.getAlarms()
+                locationTreinos = repository.inicializarLocationTreinosPadrao(availableTreinos)
                 state = UiState.Alarms
             } catch (e: Exception) {
                 error = if (e is AuthException) e.message else "Conectando ao servidor..."
@@ -84,11 +92,13 @@ class MainViewModel(
                     availableTreinos = repository.getTreinosDisponiveis()
                 }
                 alarms = repository.getAlarms()
+                locationTreinos = repository.inicializarLocationTreinosPadrao(availableTreinos)
                 withContext(Dispatchers.IO) {
                     CheckinManager.reagendarAlarmes(context)
                     GeofenceManager.sincronizarMonitoramentoPorJanela(context)
                 }
                 refreshLocationStatus(context)
+                showHowToUse = !locationStore.isGuiaV23Visto()
                 state = UiState.Alarms
             } catch (e: Exception) {
                 error = e.message ?: "Erro no login"
@@ -140,14 +150,48 @@ class MainViewModel(
     }
 
     fun toggleLocationCheckin(enabled: Boolean, context: Context) {
+        if (enabled) {
+            locationTreinos = repository.inicializarLocationTreinosPadrao(availableTreinos)
+        }
         locationStore.setEnabled(enabled)
         locationCheckinEnabled = enabled
         GeofenceManager.sincronizarMonitoramentoPorJanela(context)
         refreshLocationStatus(context)
     }
 
+    fun saveLocationTreino(config: LocationTreinoConfig, context: Context) {
+        repository.saveLocationTreino(config)
+        locationTreinos = repository.getLocationTreinos()
+        GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+        refreshLocationStatus(context)
+    }
+
+    fun deleteLocationTreino(id: String, context: Context) {
+        repository.deleteLocationTreino(id)
+        locationTreinos = repository.getLocationTreinos()
+        GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+        refreshLocationStatus(context)
+    }
+
+    fun toggleLocationTreino(id: String, enabled: Boolean, context: Context) {
+        repository.toggleLocationTreino(id, enabled)
+        locationTreinos = repository.getLocationTreinos()
+        GeofenceManager.sincronizarMonitoramentoPorJanela(context)
+        refreshLocationStatus(context)
+    }
+
     fun refreshLocationStatus(context: Context) {
         locationCheckinEnabled = locationStore.isEnabled()
+        locationTreinos = repository.getLocationTreinos()
         locationStatusText = GeofenceManager.descreverStatusLocalizacao(context)
+    }
+
+    fun openHowToUse() {
+        showHowToUse = true
+    }
+
+    fun dismissHowToUse() {
+        locationStore.setGuiaV23Visto(true)
+        showHowToUse = false
     }
 }

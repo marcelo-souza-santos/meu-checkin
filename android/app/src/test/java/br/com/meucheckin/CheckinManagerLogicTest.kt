@@ -1,8 +1,13 @@
 package br.com.meucheckin
 
 import br.com.meucheckin.automation.CheckinElegibilidade
+import br.com.meucheckin.automation.CheckinExecucaoResultado
 import br.com.meucheckin.automation.CheckinManager
+import br.com.meucheckin.data.ApiClient
+import br.com.meucheckin.data.local.CheckinLogStore
+import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.domain.model.TrainingAlarm
+import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -136,5 +141,37 @@ class CheckinManagerLogicTest {
 
         assertTrue(CheckinManager.verificarConfirmacao(responseJson, 3))
         assertFalse(CheckinManager.verificarConfirmacao(responseJson, 99))
+    }
+
+    @Test
+    fun tentarCheckinDetalhado_semAlarmesENaoForcado_naoChamaApi() {
+        val server = MockWebServer().also { it.start() }
+        try {
+            val sessionStore = FakeStore().apply {
+                accessToken = "tok"
+                email = "a@b.com"
+                password = "123"
+            }
+            val api = ApiClient(sessionStore, server.url("/").toString().trimEnd('/'))
+            val prefs = FakeSharedPreferences()
+            val alarmStore = TrainingAlarmStore(prefs)
+            val logStore = CheckinLogStore(prefs)
+
+            // Tenta sem alarmes e forcar = false
+            val res = CheckinManager.tentarCheckinDetalhado(
+                context = android.app.Application(),
+                api = api,
+                alarmStore = alarmStore,
+                logStore = logStore,
+                forcarSeHouverTreino = false,
+                notificarSucesso = false,
+                notificarErros = false
+            )
+
+            assertTrue(res is CheckinExecucaoResultado.FalhaDefinitiva)
+            assertEquals("Nenhuma requisição HTTP deve ser feita sem alarmes ativos", 0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
     }
 }

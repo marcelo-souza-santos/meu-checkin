@@ -1,5 +1,6 @@
 package br.com.meucheckin.domain.model
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -15,7 +16,8 @@ data class LocationCheckin(
     val latitude: Double = -7.0233312,
     val longitude: Double = -37.2846139,
     val raioMetros: Int = 200,
-    val enabled: Boolean = false
+    val enabled: Boolean = false,
+    val treinos: List<LocationTreinoConfig> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -24,19 +26,30 @@ data class LocationCheckin(
         put("longitude", longitude)
         put("raioMetros", raioMetros)
         put("enabled", enabled)
+        put("treinos", JSONArray().apply { treinos.forEach { put(it.toJson()) } })
     }
 
     companion object {
         /** Instância padrão com coordenadas exatas da academia */
         fun padrao() = LocationCheckin()
 
-        fun fromJson(json: JSONObject): LocationCheckin = LocationCheckin(
-            id = json.optString("id", UUID.randomUUID().toString()),
-            nome = json.optString("nome", "CT Pablo Forlan BJJ"),
-            latitude = json.optDouble("latitude", -7.0233312),
-            longitude = json.optDouble("longitude", -37.2846139),
-            raioMetros = json.optInt("raioMetros", 200),
-            enabled = json.optBoolean("enabled", false)
-        )
+        fun fromJson(json: JSONObject): LocationCheckin {
+            val treinosList = mutableListOf<LocationTreinoConfig>()
+            val arr = json.optJSONArray("treinos")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { treinosList.add(LocationTreinoConfig.fromJson(it)) }
+                }
+            }
+            return LocationCheckin(
+                id = json.optString("id", UUID.randomUUID().toString()),
+                nome = json.optString("nome", "CT Pablo Forlan BJJ"),
+                latitude = json.optDouble("latitude", -7.0233312),
+                longitude = json.optDouble("longitude", -37.2846139),
+                raioMetros = json.optInt("raioMetros", 200),
+                enabled = json.optBoolean("enabled", false),
+                treinos = treinosList
+            )
+        }
     }
 }

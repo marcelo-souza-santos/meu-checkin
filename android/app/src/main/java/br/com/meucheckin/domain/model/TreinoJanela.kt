@@ -19,11 +19,6 @@ data class TreinoSlotCache(
     val cancelled: Boolean = false,
     val jaRealizado: Boolean = false
 ) {
-    fun slotKey(fallbackDateStr: String): String {
-        val dt = dataTreino?.takeIf { it.isNotBlank() } ?: fallbackDateStr
-        return "${scheduleId}_$dt"
-    }
-
     fun toJson(): JSONObject = JSONObject().apply {
         put("schedule_id", scheduleId)
         put("tipo_treino", tipoTreino)
@@ -65,6 +60,7 @@ data class TreinoJanela(
     val validacaoFimMillis: Long
 ) {
     val slotKey: String get() = "${scheduleId}_$dataTreino"
+    val windowKey: String get() = "${dataTreino}_${horarioInicio}"
 
     fun estaNaJanelaValidacao(agoraMillis: Long): Boolean =
         agoraMillis in validacaoInicioMillis..validacaoFimMillis
@@ -78,6 +74,26 @@ object TreinoJanelaHelper {
     const val DURACAO_PADRAO_TREINO_MS = 90 * 60_000L
     const val MIN_DELAY_HUMANIZADO_MS = 1 * 60_000L
     const val MAX_DELAY_HUMANIZADO_MS = 15 * 60_000L
+    const val MAX_LOCATION_AGE_MS = 3 * 60_000L
+    const val MAX_LOCATION_ACCURACY_METERS = 100f
+
+    /**
+     * Valida se uma leitura de localização é recente e precisa o suficiente para confirmar chegada.
+     * Evita falsos positivos de posições antigas em cache ou sinais imprecisos de torre celular.
+     */
+    fun localizacaoConfiavel(
+        fixTimeMillis: Long,
+        accuracyMeters: Float,
+        agoraMillis: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = MAX_LOCATION_AGE_MS,
+        maxAccuracyMeters: Float = MAX_LOCATION_ACCURACY_METERS
+    ): Boolean {
+        if (fixTimeMillis <= 0L) return false
+        val idade = agoraMillis - fixTimeMillis
+        if (idade < -30_000L || idade > maxAgeMs) return false
+        if (accuracyMeters <= 0f || accuracyMeters > maxAccuracyMeters) return false
+        return true
+    }
 
     /**
      * Horários padrão da academia (fallback quando ainda não há cache da API).
@@ -104,17 +120,67 @@ object TreinoJanelaHelper {
 
     /**
      * Constrói as janelas pendentes (não canceladas e não concluídas) para um horizonte de dias.
+     * Se [configs] for informado, gera janelas SOMENTE para os treinos configurados e ativados pelo usuário.
      */
     fun construirJanelasPendentes(
         slots: List<TreinoSlotCache>,
         agoraMillis: Long = System.currentTimeMillis(),
         completedSlotKeys: Set<String> = emptySet(),
-        diasHorizonte: Int = 7
+        diasHorizonte: Int = 7,
+        configs: List<LocationTreinoConfig>? = null
     ): List<TreinoJanela> {
-        val baseSlots = if (slots.isEmpty()) fallbackSlots() else slots
-        val fallbackList = fallbackSlots()
         val resultado = mutableListOf<TreinoJanela>()
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+        if (configs != null) {
+            val ativos = configs.filter { it.enabled }
+            if (ativos.isEmpty()) return emptyList()
+
+            for (offsetDia in 0..diasHorizonte) {
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = agoraMillis
+                    add(Calendar.DAY_OF_YEAR, offsetDia)
+                }
+                val dateStr = sdf.format(cal.time)
+                val isoDia = toIsoDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
+
+                for (cfg in ativos) {
+                    if (!cfg.diasSemana.contains(isoDia)) continue
+
+                    // Cruza com cache da API naquela data/horário para checar cancelamento ou realização
+                    val apiSlot = slots.find {
+                        it.dataTreino == dateStr && it.horarioInicio == cfg.horarioInicio
+                    } ?: slots.find {
+                        it.dataTreino == null && it.diaSemana == isoDia && it.horarioInicio == cfg.horarioInicio
+                    }
+
+                    if (apiSlot != null && (apiSlot.cancelled || apiSlot.jaRealizado)) continue
+
+                    val scheduleId = apiSlot?.scheduleId ?: 0
+                    val keyComId = "${scheduleId}_$dateStr"
+                    val keyPorHorario = "loc_${cfg.horarioInicio}_$dateStr"
+                    if (completedSlotKeys.contains(keyComId) || completedSlotKeys.contains(keyPorHorario)) continue
+
+                    val slotSintetico = TreinoSlotCache(
+                        scheduleId = scheduleId,
+                        tipoTreino = cfg.titulo,
+                        horarioInicio = cfg.horarioInicio,
+                        horarioFim = cfg.horarioFim.ifBlank { apiSlot?.horarioFim ?: "" },
+                        diaSemana = isoDia,
+                        dataTreino = dateStr
+                    )
+                    val janela = criarJanela(slotSintetico, cal, dateStr) ?: continue
+                    if (janela.validacaoFimMillis > agoraMillis) {
+                        resultado.add(janela)
+                    }
+                }
+            }
+            return resultado.sortedBy { it.validacaoInicioMillis }
+        }
+
+        // Modo legado (quando configs == null)
+        val baseSlots = if (slots.isEmpty()) fallbackSlots() else slots
+        val fallbackList = fallbackSlots()
 
         for (offsetDia in 0..diasHorizonte) {
             val cal = Calendar.getInstance().apply {
@@ -124,7 +190,6 @@ object TreinoJanelaHelper {
             val dateStr = sdf.format(cal.time)
             val isoDia = toIsoDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
 
-            // Se existem slots datados específicos para essa data na API, prioriza-os
             val datadosDoDia = baseSlots.filter { it.dataTreino == dateStr }
             val candidatos = if (datadosDoDia.isNotEmpty()) {
                 datadosDoDia
@@ -160,11 +225,29 @@ object TreinoJanelaHelper {
     fun existeTreinoConcluidoNoMomento(
         slots: List<TreinoSlotCache>,
         agoraMillis: Long = System.currentTimeMillis(),
-        completedSlotKeys: Set<String> = emptySet()
+        completedSlotKeys: Set<String> = emptySet(),
+        configs: List<LocationTreinoConfig>? = null
     ): Boolean {
         val cal = Calendar.getInstance().apply { timeInMillis = agoraMillis }
         val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
         val isoDia = toIsoDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
+
+        if (configs != null) {
+            return configs.filter { it.enabled && it.diasSemana.contains(isoDia) }.any { cfg ->
+                val apiSlot = slots.find { it.dataTreino == dateStr && it.horarioInicio == cfg.horarioInicio }
+                val scheduleId = apiSlot?.scheduleId ?: 0
+                val concluido = (apiSlot?.jaRealizado == true) ||
+                    completedSlotKeys.contains("${scheduleId}_$dateStr") ||
+                    completedSlotKeys.contains("loc_${cfg.horarioInicio}_$dateStr")
+                if (!concluido) return@any false
+                val janela = criarJanela(
+                    TreinoSlotCache(scheduleId, cfg.titulo, cfg.horarioInicio, cfg.horarioFim, isoDia, dateStr),
+                    cal,
+                    dateStr
+                ) ?: return@any false
+                janela.estaNaJanelaValidacao(agoraMillis)
+            }
+        }
 
         val doDia = slots.filter { it.dataTreino == dateStr || (it.dataTreino == null && it.diaSemana == isoDia) }
         return doDia.any { slot ->
@@ -186,7 +269,6 @@ object TreinoJanelaHelper {
         agoraMillis: Long = System.currentTimeMillis()
     ): TreinoJanela? {
         val ativas = janelasAtivasAgora(janelas, agoraMillis)
-        // Prioriza janela cujo prazo do treino ainda não terminou
         return ativas
             .filter { agoraMillis <= it.treinoFimMillis }
             .minByOrNull { it.treinoInicioMillis }

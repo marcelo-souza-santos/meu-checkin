@@ -21,6 +21,7 @@ import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.domain.model.LocationCheckin
 import br.com.meucheckin.domain.model.TreinoJanela
 import br.com.meucheckin.domain.model.TreinoJanelaHelper
+import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
@@ -29,23 +30,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Gerencia o monitoramento por localização orientado a janelas de treino:
- * - Validação (Geofence + GPS) fica ativa SOMENTE entre [início - 15 min] e [fim + 15 min].
- * - Check-in ocorre de forma humanizada (sorteio de 1 a 15 min após detecção) e
- *   SEMPRE dentro do prazo do treino [início, fim].
- * - Ao concluir o check-in da janela atual, desliga o monitoramento até a próxima janela.
+ * Gerencia o monitoramento por localização orientado aos treinos configurados pelo usuário:
+ * - Validação (Geofence + GPS) fica ativa SOMENTE entre [início - 15 min] e [fim + 15 min]
+ *   dos treinos selecionados e ativados.
+ * - Leituras ativas de localização reaproveitam posição recente (≤ 2 min) em BALANCED_POWER_ACCURACY
+ *   antes de acionar GPS (teto de 4 leituras ativas por janela).
+ * - Nunca usa localização antiga em cache; se leitura não for confiável, falha em silêncio.
+ * - Notificações de chegada / retentativa / erro só ocorrem com chegada confirmada no perímetro
+ *   e dentro da janela do treino.
  */
 object GeofenceManager {
     private const val TAG = "GeofenceManager"
     private const val GEOFENCE_ID = "academia_checkin_geofence"
-    private const val LOITERING_DELAY_MS = 45 * 1000 // 45s para confirmar permanência (DWELL)
+    private const val LOITERING_DELAY_MS = 45 * 1000
+    private const val GEOFENCE_RESPONSIVENESS_MS = 120 * 1000 // 2 min (economia de bateria)
+    private const val MAX_GPS_READS_PER_WINDOW = 4
     private const val MAX_RETRIES = 3
-    private const val RETRY_DELAY_MS = 2 * 60_000L // 2 min entre retentativas
+    private const val RETRY_DELAY_MS = 2 * 60_000L
 
     const val ACTION_GEOFENCE_EVENT = "br.com.meucheckin.ACTION_GEOFENCE_EVENT"
     const val ACTION_WINDOW_START = "br.com.meucheckin.ACTION_LOCATION_WINDOW_START"
@@ -58,8 +65,8 @@ object GeofenceManager {
     private const val BACKUP_WORK_NAME = "LocationHumanizedCheckinBackupWork"
 
     /**
-     * Avalia a janela atual e sincroniza o Geofence + Alarmes de início/fim de janela.
-     * Desliga completamente o Geofence quando fora do horário de treino.
+     * Avalia a janela atual considerando apenas os treinos configurados pelo usuário.
+     * Desliga completamente o Geofence fora do horário ou se não houver treinos ativos.
      */
     fun sincronizarMonitoramentoPorJanela(
         context: Context,
@@ -67,16 +74,21 @@ object GeofenceManager {
     ) {
         val locationStore = LocationCheckinStore(context)
         val checkin = locationStore.get()
+        val treinosAtivos = checkin.treinos.filter { it.enabled }
 
-        if (!checkin.enabled || !temPermissaoLocalizacao(context)) {
+        if (!checkin.enabled || treinosAtivos.isEmpty() || !temPermissaoLocalizacao(context)) {
             cancelarTudo(context)
             return
         }
 
-        val scheduleStore = TreinoScheduleStore(context)
-        val slots = scheduleStore.getSlots()
+        val slots = TreinoScheduleStore(context).getSlots()
         val completedKeys = locationStore.getCompletedSlotKeys()
-        val janelas = TreinoJanelaHelper.construirJanelasPendentes(slots, agoraMillis, completedKeys)
+        val janelas = TreinoJanelaHelper.construirJanelasPendentes(
+            slots = slots,
+            agoraMillis = agoraMillis,
+            completedSlotKeys = completedKeys,
+            configs = checkin.treinos
+        )
         val ativas = TreinoJanelaHelper.janelasAtivasAgora(janelas, agoraMillis)
 
         if (ativas.isNotEmpty()) {
@@ -85,9 +97,8 @@ object GeofenceManager {
             registrarGeofenceComExpiracao(context, checkin, duracaoRestante)
             cancelarAlarme(context, ACTION_WINDOW_START, REQ_WINDOW_START)
             agendarAlarme(context, ACTION_WINDOW_END, REQ_WINDOW_END, fimConsolidado)
-            Log.i(TAG, "Janela de validação ATIVA (${ativas.first().horarioInicio}–${ativas.first().horarioFim}). Geofence expira em ${duracaoRestante / 60_000} min.")
+            Log.i(TAG, "Janela ATIVA (${ativas.first().horarioInicio}–${ativas.first().horarioFim}). Geofence expira em ${duracaoRestante / 60_000} min.")
         } else {
-            // Fora de qualquer janela pendente: desliga Geofence para economizar bateria
             cancelar(context)
             cancelarAlarme(context, ACTION_WINDOW_END, REQ_WINDOW_END)
 
@@ -95,7 +106,7 @@ object GeofenceManager {
             if (proxima != null) {
                 agendarAlarme(context, ACTION_WINDOW_START, REQ_WINDOW_START, proxima.validacaoInicioMillis)
                 val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(proxima.validacaoInicioMillis))
-                Log.i(TAG, "Fora de janela ativa. Geofence DESLIGADA. Próxima validação: $fmt (${proxima.tipoTreino})")
+                Log.i(TAG, "Fora de janela ativa. Geofence DESLIGADA. Próxima: $fmt (${proxima.tipoTreino})")
             } else {
                 cancelarAlarme(context, ACTION_WINDOW_START, REQ_WINDOW_START)
                 Log.i(TAG, "Fora de janela ativa e sem próximas janelas no horizonte.")
@@ -103,10 +114,7 @@ object GeofenceManager {
         }
     }
 
-    /**
-     * Registra Geofence para o período da janela ativa.
-     */
-    fun registrar(context: Context, checkin: LocationCheckin = LocationCheckin.padrao()) {
+    fun registrar(context: Context) {
         sincronizarMonitoramentoPorJanela(context)
     }
 
@@ -119,14 +127,11 @@ object GeofenceManager {
 
         val geofence = Geofence.Builder()
             .setRequestId(GEOFENCE_ID)
-            .setCircularRegion(
-                checkin.latitude,
-                checkin.longitude,
-                checkin.raioMetros.toFloat()
-            )
+            .setCircularRegion(checkin.latitude, checkin.longitude, checkin.raioMetros.toFloat())
             .setExpirationDuration(expirationDurationMs)
             .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL)
             .setLoiteringDelay(LOITERING_DELAY_MS)
+            .setNotificationResponsiveness(GEOFENCE_RESPONSIVENESS_MS)
             .build()
 
         val request = GeofencingRequest.Builder()
@@ -148,16 +153,11 @@ object GeofenceManager {
         }
     }
 
-    /** Remove a geofence ativa */
     fun cancelar(context: Context) {
         val client = LocationServices.getGeofencingClient(context)
         client.removeGeofences(listOf(GEOFENCE_ID))
-            .addOnSuccessListener {
-                Log.i(TAG, "Geofence removida com sucesso")
-            }
-            .addOnFailureListener { e ->
-                Log.w(TAG, "Falha ao remover geofence: ${e.message}")
-            }
+            .addOnSuccessListener { Log.i(TAG, "Geofence removida com sucesso") }
+            .addOnFailureListener { e -> Log.w(TAG, "Falha ao remover geofence: ${e.message}") }
     }
 
     fun cancelarTudo(context: Context) {
@@ -171,38 +171,66 @@ object GeofenceManager {
     }
 
     /**
-     * Agenda o check-in humanizado (1 a 15 min) dentro do prazo do treino [inicio, fim]
-     * quando o usuário é detectado no local.
+     * Agenda o check-in humanizado (1 a 15 min) dentro do prazo do treino [inicio, fim].
+     * Só notifica chegada quando [dwellConfirmado] == true ou [leituraJaConfirmada] == true.
+     * Se vier apenas de um ENTER não confirmado, confirma silenciosamente por posição recente primeiro.
      */
     fun agendarCheckinHumanizado(
         context: Context,
         dwellConfirmado: Boolean,
-        agoraMillis: Long = System.currentTimeMillis()
+        leituraJaConfirmada: Boolean = dwellConfirmado,
+        agoraMillis: Long = System.currentTimeMillis(),
+        onFinished: (() -> Unit)? = null
     ) {
         val locationStore = LocationCheckinStore(context)
-        if (!locationStore.isEnabled()) return
+        val checkin = locationStore.get()
+        if (!checkin.enabled || checkin.treinos.none { it.enabled }) {
+            onFinished?.invoke()
+            return
+        }
 
-        val scheduleStore = TreinoScheduleStore(context)
         val janelas = TreinoJanelaHelper.construirJanelasPendentes(
-            scheduleStore.getSlots(),
-            agoraMillis,
-            locationStore.getCompletedSlotKeys()
+            slots = TreinoScheduleStore(context).getSlots(),
+            agoraMillis = agoraMillis,
+            completedSlotKeys = locationStore.getCompletedSlotKeys(),
+            configs = checkin.treinos
         )
         val janelaAlvo = TreinoJanelaHelper.janelaAlvoParaCheckin(janelas, agoraMillis)
         if (janelaAlvo == null) {
-            Log.i(TAG, "Chegada detectada, mas fora do prazo de qualquer treino pendente hoje.")
+            Log.d(TAG, "Evento recebido fora do prazo de qualquer treino configurado.")
+            onFinished?.invoke()
+            return
+        }
+
+        // Se ainda não confirmamos a posição confiável nem houve DWELL, confirma silenciosamente antes de notificar
+        if (!dwellConfirmado && !leituraJaConfirmada) {
+            obterLocalizacaoEconomica(context, locationStore, janelaAlvo.windowKey) { loc ->
+                if (loc != null && distanciaAteAcademia(loc, checkin) <= checkin.raioMetros) {
+                    agendarCheckinHumanizado(
+                        context = context,
+                        dwellConfirmado = false,
+                        leituraJaConfirmada = true,
+                        agoraMillis = System.currentTimeMillis(),
+                        onFinished = onFinished
+                    )
+                } else {
+                    Log.d(TAG, "ENTER não confirmado no perímetro (leitura ausente ou fora do raio). Silêncio.")
+                    onFinished?.invoke()
+                }
+            }
             return
         }
 
         if (dwellConfirmado) {
             locationStore.setDwellConfirmed(true)
         }
+        locationStore.setChegadaConfirmada(true)
 
-        // Evita sobrescrever um agendamento humanizado que já está pendente no futuro para o mesmo treino
         val existingTarget = locationStore.getPendingCheckinTargetTime()
         val existingSlot = locationStore.getPendingCheckinSlotKey()
         if (existingTarget > agoraMillis && existingSlot == janelaAlvo.slotKey) {
             Log.d(TAG, "Agendamento humanizado já existe para ${janelaAlvo.slotKey}; mantendo horário sorteado.")
+            onFinished?.invoke()
             return
         }
 
@@ -210,7 +238,11 @@ object GeofenceManager {
             agoraMillis = agoraMillis,
             treinoInicioMillis = janelaAlvo.treinoInicioMillis,
             treinoFimMillis = janelaAlvo.treinoFimMillis
-        ) ?: return
+        )
+        if (targetMillis == null) {
+            onFinished?.invoke()
+            return
+        }
 
         locationStore.setPendingCheckin(targetMillis, janelaAlvo.slotKey)
         locationStore.setRetryCount(0)
@@ -220,7 +252,8 @@ object GeofenceManager {
         val horaStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(targetMillis))
         val treinoDesc = "${janelaAlvo.tipoTreino} (${janelaAlvo.horarioInicio}–${janelaAlvo.horarioFim})"
         Notifier.notificarChegadaAcademia(context, horaStr, treinoDesc)
-        Log.i(TAG, "Check-in humanizado agendado para $horaStr ($treinoDesc)")
+        Log.i(TAG, "Chegada confirmada! Check-in humanizado agendado para $horaStr ($treinoDesc)")
+        onFinished?.invoke()
     }
 
     /**
@@ -233,95 +266,52 @@ object GeofenceManager {
         val agoraMillis = System.currentTimeMillis()
         val locationStore = LocationCheckinStore(context)
         val checkin = locationStore.get()
-        if (!checkin.enabled || !temPermissaoLocalizacao(context)) {
+        if (!checkin.enabled || checkin.treinos.none { it.enabled } || !temPermissaoLocalizacao(context)) {
             locationStore.clearPendingCheckin()
             onFinished?.invoke(false, "Check-in por localização desativado ou sem permissão")
             return
         }
 
-        val scheduleStore = TreinoScheduleStore(context)
         val janelas = TreinoJanelaHelper.construirJanelasPendentes(
-            scheduleStore.getSlots(),
-            agoraMillis,
-            locationStore.getCompletedSlotKeys()
+            slots = TreinoScheduleStore(context).getSlots(),
+            agoraMillis = agoraMillis,
+            completedSlotKeys = locationStore.getCompletedSlotKeys(),
+            configs = checkin.treinos
         )
         val janelaAlvo = TreinoJanelaHelper.janelaAlvoParaCheckin(janelas, agoraMillis)
         if (janelaAlvo == null) {
             Log.i(TAG, "Prazo do treino encerrado antes da execução humanizada.")
             locationStore.clearPendingCheckin()
+            Notifier.limparNotificacaoProgresso(context)
             sincronizarMonitoramentoPorJanela(context, agoraMillis)
             onFinished?.invoke(false, "Fora do prazo do treino")
             return
         }
 
         val dwellConfirmado = locationStore.isDwellConfirmed()
-        val fusedClient = LocationServices.getFusedLocationProviderClient(context)
 
-        try {
-            fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
-                .addOnSuccessListener { loc ->
-                    if (loc != null) {
-                        processarLocalizacaoParaExecucao(context, loc, checkin, janelaAlvo, onFinished)
-                    } else {
-                        fusedClient.lastLocation
-                            .addOnSuccessListener { lastLoc ->
-                                if (lastLoc != null) {
-                                    processarLocalizacaoParaExecucao(context, lastLoc, checkin, janelaAlvo, onFinished)
-                                } else if (dwellConfirmado) {
-                                    // GPS indoor indisponível, mas DWELL confirmou permanência
-                                    executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
-                                } else {
-                                    tratarFalhaLocalizacao(context, janelaAlvo, "Sinal de GPS indisponível no local.", onFinished)
-                                }
-                            }
-                            .addOnFailureListener {
-                                if (dwellConfirmado) {
-                                    executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
-                                } else {
-                                    tratarFalhaLocalizacao(context, janelaAlvo, "Sinal de GPS indisponível no local.", onFinished)
-                                }
-                            }
-                    }
+        obterLocalizacaoEconomica(context, locationStore, janelaAlvo.windowKey) { loc ->
+            if (loc != null) {
+                val dist = distanciaAteAcademia(loc, checkin)
+                if (dist <= checkin.raioMetros) {
+                    locationStore.setChegadaConfirmada(true)
+                    executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
+                } else {
+                    Log.i(TAG, "Usuário fora do raio (${dist.toInt()}m > ${checkin.raioMetros}m) na execução. Cancelando.")
+                    locationStore.clearPendingCheckin()
+                    Notifier.limparNotificacaoProgresso(context)
+                    onFinished?.invoke(false, "Usuário fora da academia")
                 }
-                .addOnFailureListener { e ->
-                    if (dwellConfirmado) {
-                        executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
-                    } else {
-                        tratarFalhaLocalizacao(context, janelaAlvo, "Erro ao verificar localização: ${e.message}", onFinished)
-                    }
-                }
-                .addOnCanceledListener {
-                    if (dwellConfirmado) {
-                        executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
-                    } else {
-                        tratarFalhaLocalizacao(context, janelaAlvo, "Consulta de localização cancelada.", onFinished)
-                    }
-                }
-        } catch (e: SecurityException) {
-            locationStore.clearPendingCheckin()
-            onFinished?.invoke(false, "Permissão de localização revogada")
-        }
-    }
-
-    private fun processarLocalizacaoParaExecucao(
-        context: Context,
-        loc: Location,
-        checkin: LocationCheckin,
-        janelaAlvo: TreinoJanela,
-        onFinished: ((Boolean, String) -> Unit)?
-    ) {
-        val results = FloatArray(1)
-        Location.distanceBetween(loc.latitude, loc.longitude, checkin.latitude, checkin.longitude, results)
-        val distancia = results[0]
-
-        if (distancia <= checkin.raioMetros) {
-            executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
-        } else {
-            // Usuário saiu antes do horário sorteado (ex: passou na rua) -> descarta sem check-in falso
-            Log.i(TAG, "Usuário fora do raio (${distancia.toInt()}m > ${checkin.raioMetros}m) no momento da execução. Descartando falso positivo.")
-            LocationCheckinStore(context).clearPendingCheckin()
-            Notifier.limparNotificacaoProgresso(context)
-            onFinished?.invoke(false, "Usuário saiu da área da academia antes do check-in")
+            } else if (dwellConfirmado) {
+                // GPS indoor indisponível, mas DWELL confirmou permanência no local
+                executarApiCheckinComRetentativa(context, janelaAlvo, onFinished)
+            } else {
+                // Sem leitura confiável e sem DWELL: aborta em silêncio (nunca notifica fora do perímetro)
+                Log.i(TAG, "Sem localização confiável na execução e sem DWELL. Encerrando silenciosamente.")
+                locationStore.clearPendingCheckin()
+                Notifier.limparNotificacaoProgresso(context)
+                onFinished?.invoke(false, "Localização indisponível")
+            }
         }
     }
 
@@ -337,7 +327,9 @@ object GeofenceManager {
 
             if (!api.hasSavedCredentials()) {
                 locationStore.clearPendingCheckin()
-                Notifier.notificarErroCheckin(context, "Sessão não encontrada. Faça login no aplicativo.")
+                if (locationStore.isChegadaConfirmada()) {
+                    Notifier.notificarErroCheckin(context, "Sessão não encontrada. Faça login no aplicativo.")
+                }
                 onFinished?.invoke(false, "Sem credenciais salvas")
                 return@launch
             }
@@ -346,24 +338,28 @@ object GeofenceManager {
             val logStore = CheckinLogStore(context)
 
             when (val res = CheckinManager.tentarCheckinDetalhado(
-                context, api, alarmStore, logStore,
+                context = context,
+                api = api,
+                alarmStore = alarmStore,
+                logStore = logStore,
                 forcarSeHouverTreino = true,
-                notificar = false
+                notificarSucesso = false,
+                notificarErros = false
             )) {
                 is CheckinExecucaoResultado.Sucesso -> {
-                    val key = if (res.scheduleId > 0 && res.dataTreino.isNotBlank()) {
+                    val keyId = if (res.scheduleId > 0 && res.dataTreino.isNotBlank()) {
                         "${res.scheduleId}_${res.dataTreino}"
                     } else {
                         janelaAlvo.slotKey
                     }
-                    locationStore.markSlotCheckedIn(key)
+                    locationStore.markSlotCheckedIn(keyId)
+                    locationStore.markSlotCheckedIn("loc_${janelaAlvo.horarioInicio}_${janelaAlvo.dataTreino}")
                     locationStore.clearPendingCheckin()
                     if (!res.jaRealizadoAntes) {
                         Notifier.notificarCheckinRealizado(context, res.desc)
                     } else {
                         Notifier.limparNotificacaoProgresso(context)
                     }
-                    // Atualiza monitoramento: desliga Geofence se não houver mais treino pendente nesta janela
                     sincronizarMonitoramentoPorJanela(context)
                     onFinished?.invoke(true, res.mensagem)
                 }
@@ -373,8 +369,13 @@ object GeofenceManager {
                 }
 
                 is CheckinExecucaoResultado.FalhaDefinitiva -> {
+                    val confirmada = locationStore.isChegadaConfirmada()
                     locationStore.clearPendingCheckin()
-                    Notifier.notificarErroCheckin(context, res.motivo)
+                    if (confirmada) {
+                        Notifier.notificarErroCheckin(context, res.motivo)
+                    } else {
+                        Notifier.limparNotificacaoProgresso(context)
+                    }
                     onFinished?.invoke(false, res.motivo)
                 }
             }
@@ -388,6 +389,14 @@ object GeofenceManager {
         onFinished: ((Boolean, String) -> Unit)?
     ) {
         val locationStore = LocationCheckinStore(context)
+        val confirmada = locationStore.isChegadaConfirmada()
+        if (!confirmada) {
+            locationStore.clearPendingCheckin()
+            Notifier.limparNotificacaoProgresso(context)
+            onFinished?.invoke(false, motivo)
+            return
+        }
+
         val agora = System.currentTimeMillis()
         val retryAtual = locationStore.getRetryCount() + 1
         val proximoAlvo = agora + RETRY_DELAY_MS
@@ -406,8 +415,8 @@ object GeofenceManager {
     }
 
     /**
-     * Verificação ativa (WorkManager / AppOpen).
-     * Economia máxima: NÃO consulta GPS se estiver fora da janela de validação ou se já estiver concluído/agendado.
+     * Verificação ativa pontual (abertura do app / início de janela).
+     * Economia máxima: NÃO consulta GPS fora da janela, sem treinos configurados ou acima do teto.
      */
     fun verificarEExecutarSeNoLocal(
         context: Context,
@@ -421,27 +430,26 @@ object GeofenceManager {
 
         val locationStore = LocationCheckinStore(context)
         val checkin = locationStore.get()
-        if (!checkin.enabled) {
-            onFinished?.invoke(false, "Check-in por localização desativado")
+        if (!checkin.enabled || checkin.treinos.none { it.enabled }) {
+            onFinished?.invoke(false, "Check-in por localização desativado ou sem treinos configurados")
             return
         }
 
         val agora = System.currentTimeMillis()
-        val scheduleStore = TreinoScheduleStore(context)
         val janelas = TreinoJanelaHelper.construirJanelasPendentes(
-            scheduleStore.getSlots(),
-            agora,
-            locationStore.getCompletedSlotKeys()
+            slots = TreinoScheduleStore(context).getSlots(),
+            agoraMillis = agora,
+            completedSlotKeys = locationStore.getCompletedSlotKeys(),
+            configs = checkin.treinos
         )
         val janelaAlvo = TreinoJanelaHelper.janelaAlvoParaCheckin(janelas, agora)
 
         if (janelaAlvo == null) {
-            Log.d(TAG, "[$origem] Fora da janela de validação ou sem treino pendente. GPS ignorado (economia de bateria).")
+            Log.d(TAG, "[$origem] Fora da janela de validação ou sem treino configurado pendente. GPS ignorado.")
             onFinished?.invoke(false, "Fora do horário de treino")
             return
         }
 
-        // Se já existe um agendamento humanizado no futuro, não precisa re-consultar GPS
         val pendingTime = locationStore.getPendingCheckinTargetTime()
         if (pendingTime > agora && locationStore.getPendingCheckinSlotKey() == janelaAlvo.slotKey) {
             Log.d(TAG, "[$origem] Check-in humanizado já agendado. GPS ignorado.")
@@ -449,108 +457,156 @@ object GeofenceManager {
             return
         }
 
-        val fusedClient = LocationServices.getFusedLocationProviderClient(context)
-        try {
-            fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
-                .addOnSuccessListener { loc ->
-                    if (loc != null) {
-                        avaliarDistanciaEAgendar(context, loc, checkin, origem, onFinished)
-                    } else {
-                        fusedClient.lastLocation
-                            .addOnSuccessListener { lastLoc ->
-                                if (lastLoc != null) {
-                                    avaliarDistanciaEAgendar(context, lastLoc, checkin, origem, onFinished)
-                                } else {
-                                    onFinished?.invoke(false, "Localização GPS indisponível")
-                                }
-                            }
-                            .addOnFailureListener {
-                                onFinished?.invoke(false, "Localização GPS indisponível")
-                            }
-                    }
+        obterLocalizacaoEconomica(context, locationStore, janelaAlvo.windowKey) { loc ->
+            if (loc == null) {
+                onFinished?.invoke(false, "Localização confiável indisponível")
+                return@obterLocalizacaoEconomica
+            }
+            val dist = distanciaAteAcademia(loc, checkin)
+            Log.i(TAG, "[$origem] Distância até a academia: ${dist.toInt()}m (raio: ${checkin.raioMetros}m)")
+            if (dist <= checkin.raioMetros) {
+                agendarCheckinHumanizado(context, dwellConfirmado = false, leituraJaConfirmada = true) {
+                    onFinished?.invoke(true, "Presença confirmada; check-in humanizado agendado")
                 }
-                .addOnFailureListener { e ->
-                    onFinished?.invoke(false, "Erro ao obter localização: ${e.message}")
-                }
-                .addOnCanceledListener {
-                    onFinished?.invoke(false, "Consulta de localização cancelada")
-                }
-        } catch (e: SecurityException) {
-            onFinished?.invoke(false, "Permissão de localização revogada")
-        }
-    }
-
-    private fun avaliarDistanciaEAgendar(
-        context: Context,
-        loc: Location,
-        checkin: LocationCheckin,
-        origem: String,
-        onFinished: ((Boolean, String) -> Unit)?
-    ) {
-        val results = FloatArray(1)
-        Location.distanceBetween(loc.latitude, loc.longitude, checkin.latitude, checkin.longitude, results)
-        val distanciaMetros = results[0]
-        Log.i(TAG, "[$origem] Distância até a academia: ${distanciaMetros.toInt()}m (raio: ${checkin.raioMetros}m)")
-
-        if (distanciaMetros <= checkin.raioMetros) {
-            agendarCheckinHumanizado(context, dwellConfirmado = false)
-            onFinished?.invoke(true, "Presença detectada; check-in humanizado agendado")
-        } else {
-            onFinished?.invoke(false, "Usuário a ${distanciaMetros.toInt()}m da academia (fora do raio)")
+            } else {
+                onFinished?.invoke(false, "Usuário a ${dist.toInt()}m da academia (fora do raio)")
+            }
         }
     }
 
     /**
-     * Texto amigável para exibir na UI o estado exato da janela / agendamento / economia de bateria.
+     * Leitura econômica:
+     * 1) Respeita o limite de 4 leituras ativas por janela.
+     * 2) Pede posição em BALANCED_POWER_ACCURACY aceitando fix de até 2 min sem ligar o GPS.
+     * 3) Só se precisar de maior precisão (> 100m), faz 1 leitura HIGH_ACCURACY limitada a 20s.
+     * 4) Valida sempre idade e precisão via TreinoJanelaHelper.localizacaoConfiavel.
+     */
+    private fun obterLocalizacaoEconomica(
+        context: Context,
+        locationStore: LocationCheckinStore,
+        windowKey: String,
+        callback: (Location?) -> Unit
+    ) {
+        if (!temPermissaoLocalizacao(context)) {
+            callback(null)
+            return
+        }
+        if (locationStore.getGpsReadsInWindow(windowKey) >= MAX_GPS_READS_PER_WINDOW) {
+            Log.d(TAG, "Orçamento de $MAX_GPS_READS_PER_WINDOW leituras de GPS atingido para janela $windowKey.")
+            callback(null)
+            return
+        }
+
+        locationStore.incrementGpsReadsInWindow(windowKey)
+        val fusedClient = LocationServices.getFusedLocationProviderClient(context)
+
+        val balancedReq = CurrentLocationRequest.Builder()
+            .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+            .setMaxUpdateAgeMillis(120_000L)
+            .setDurationMillis(15_000L)
+            .build()
+
+        try {
+            fusedClient.getCurrentLocation(balancedReq, null)
+                .addOnSuccessListener { loc ->
+                    val agora = System.currentTimeMillis()
+                    if (loc != null && TreinoJanelaHelper.localizacaoConfiavel(loc.time, loc.accuracy, agora)) {
+                        callback(loc)
+                        return@addOnSuccessListener
+                    }
+
+                    // Precisão insuficiente ou nula -> 1 leitura HIGH_ACCURACY de no máximo 20s
+                    val highReq = CurrentLocationRequest.Builder()
+                        .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                        .setMaxUpdateAgeMillis(60_000L)
+                        .setDurationMillis(20_000L)
+                        .build()
+
+                    try {
+                        fusedClient.getCurrentLocation(highReq, null)
+                            .addOnSuccessListener { highLoc ->
+                                val agoraHigh = System.currentTimeMillis()
+                                if (highLoc != null && TreinoJanelaHelper.localizacaoConfiavel(highLoc.time, highLoc.accuracy, agoraHigh)) {
+                                    callback(highLoc)
+                                } else {
+                                    callback(null)
+                                }
+                            }
+                            .addOnFailureListener { callback(null) }
+                            .addOnCanceledListener { callback(null) }
+                    } catch (_: SecurityException) {
+                        callback(null)
+                    }
+                }
+                .addOnFailureListener { callback(null) }
+                .addOnCanceledListener { callback(null) }
+        } catch (_: SecurityException) {
+            callback(null)
+        }
+    }
+
+    private fun distanciaAteAcademia(loc: Location, checkin: LocationCheckin): Float {
+        val results = FloatArray(1)
+        Location.distanceBetween(loc.latitude, loc.longitude, checkin.latitude, checkin.longitude, results)
+        return results[0]
+    }
+
+    /**
+     * Texto amigável para exibir na UI o estado exato da janela / treinos / economia de bateria.
      */
     fun descreverStatusLocalizacao(
         context: Context,
         agoraMillis: Long = System.currentTimeMillis()
     ): String {
         val locationStore = LocationCheckinStore(context)
-        if (!locationStore.isEnabled()) return "Desativado"
+        val checkin = locationStore.get()
+        if (!checkin.enabled) return "Desativado"
         if (!temPermissaoLocalizacao(context)) return "⚠️ Permissão de localização necessária"
 
+        val treinosAtivos = checkin.treinos.filter { it.enabled }
+        if (treinosAtivos.isEmpty()) {
+            return "⚠️ Adicione pelo menos um treino para ativar o monitoramento"
+        }
+
         val pendingTarget = locationStore.getPendingCheckinTargetTime()
-        if (pendingTarget > agoraMillis) {
+        if (pendingTarget > agoraMillis && locationStore.isChegadaConfirmada()) {
             val horaStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(pendingTarget))
-            return "⏳ Chegada detectada! Check-in humanizado agendado para ~$horaStr"
+            return "⏳ Chegada confirmada! Check-in humanizado agendado para ~$horaStr"
         }
 
         val slots = TreinoScheduleStore(context).getSlots()
         val completedKeys = locationStore.getCompletedSlotKeys()
-        val janelas = TreinoJanelaHelper.construirJanelasPendentes(slots, agoraMillis, completedKeys)
+        val janelas = TreinoJanelaHelper.construirJanelasPendentes(slots, agoraMillis, completedKeys, configs = checkin.treinos)
         val ativas = TreinoJanelaHelper.janelasAtivasAgora(janelas, agoraMillis)
 
         if (ativas.isNotEmpty()) {
             val j = ativas.first()
             val iniStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(j.validacaoInicioMillis))
             val fimStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(j.validacaoFimMillis))
-            return "📡 Janela ativa ($iniStr–$fimStr) • Monitorando chegada"
+            return "📡 Janela ativa ($iniStr–$fimStr) • ${j.tipoTreino}"
         }
 
-        if (TreinoJanelaHelper.existeTreinoConcluidoNoMomento(slots, agoraMillis, completedKeys)) {
+        if (TreinoJanelaHelper.existeTreinoConcluidoNoMomento(slots, agoraMillis, completedKeys, configs = checkin.treinos)) {
             return "✅ Check-in concluído nesta janela • Economia de bateria ativa"
         }
 
         val proxima = TreinoJanelaHelper.proximaJanela(janelas, agoraMillis)
         return if (proxima != null) {
-            val calAgora = java.util.Calendar.getInstance().apply { timeInMillis = agoraMillis }
-            val calProx = java.util.Calendar.getInstance().apply { timeInMillis = proxima.validacaoInicioMillis }
-            val mesmoDia = calAgora.get(java.util.Calendar.DAY_OF_YEAR) == calProx.get(java.util.Calendar.DAY_OF_YEAR) &&
-                calAgora.get(java.util.Calendar.YEAR) == calProx.get(java.util.Calendar.YEAR)
+            val calAgora = Calendar.getInstance().apply { timeInMillis = agoraMillis }
+            val calProx = Calendar.getInstance().apply { timeInMillis = proxima.validacaoInicioMillis }
+            val mesmoDia = calAgora.get(Calendar.DAY_OF_YEAR) == calProx.get(Calendar.DAY_OF_YEAR) &&
+                calAgora.get(Calendar.YEAR) == calProx.get(Calendar.YEAR)
             val fmt = if (mesmoDia) {
                 "hoje às " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(proxima.validacaoInicioMillis))
             } else {
                 SimpleDateFormat("EEE HH:mm", Locale("pt", "BR")).format(Date(proxima.validacaoInicioMillis))
             }
-            "💤 Em espera (economia de bateria) • Próxima janela: $fmt"
+            "💤 Em espera (economia de bateria) • Próxima: $fmt"
         } else {
             "💤 Em espera (economia de bateria)"
         }
     }
 
-    /** Verifica se as permissões necessárias de localização estão concedidas */
     fun temPermissaoLocalizacao(context: Context): Boolean {
         val fine = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_FINE_LOCATION
@@ -568,7 +624,6 @@ object GeofenceManager {
     private fun agendarDisparoHumanizado(context: Context, targetMillis: Long, agoraMillis: Long) {
         agendarAlarme(context, ACTION_EXECUTE_LOCATION_CHECKIN, REQ_HUMANIZED_EXEC, targetMillis)
 
-        // Backup via WorkManager caso o aparelho restrinja alarmes em Doze
         val delayMs = (targetMillis - agoraMillis + 15_000L).coerceAtLeast(15_000L)
         val request = OneTimeWorkRequestBuilder<LocationHumanizedCheckinWorker>()
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)

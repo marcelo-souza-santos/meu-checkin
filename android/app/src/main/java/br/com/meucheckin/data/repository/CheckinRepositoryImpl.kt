@@ -8,6 +8,7 @@ import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.domain.model.AlunoPerfil
 import br.com.meucheckin.domain.model.CheckinLog
 import br.com.meucheckin.domain.model.LocationCheckin
+import br.com.meucheckin.domain.model.LocationTreinoConfig
 import br.com.meucheckin.domain.model.TrainingAlarm
 import br.com.meucheckin.domain.model.TreinoOpcao
 import org.json.JSONObject
@@ -121,5 +122,11 @@ class CheckinRepositoryImpl(
     override fun saveLocationCheckin(checkin: LocationCheckin) = locationStore.save(checkin)
     override fun isLocationCheckinEnabled(): Boolean = locationStore.isEnabled()
     override fun setLocationCheckinEnabled(enabled: Boolean) = locationStore.setEnabled(enabled)
+    override fun getLocationTreinos(): List<LocationTreinoConfig> = locationStore.getTreinos()
+    override fun saveLocationTreino(config: LocationTreinoConfig) = locationStore.saveTreino(config)
+    override fun deleteLocationTreino(id: String) = locationStore.deleteTreino(id)
+    override fun toggleLocationTreino(id: String, enabled: Boolean) = locationStore.toggleTreino(id, enabled)
+    override fun inicializarLocationTreinosPadrao(grade: List<TreinoOpcao>): List<LocationTreinoConfig> =
+        locationStore.inicializarTreinosPadraoSeNecessario(grade)
 }
 

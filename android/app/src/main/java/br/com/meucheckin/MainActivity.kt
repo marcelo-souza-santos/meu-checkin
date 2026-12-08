@@ -28,6 +28,7 @@ import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.data.repository.CheckinRepositoryImpl
 import br.com.meucheckin.ui.screens.ClockAlarmsScreen
+import br.com.meucheckin.ui.screens.HowToUseScreen
 import br.com.meucheckin.ui.screens.LoadingScreen
 import br.com.meucheckin.ui.screens.LoginScreen
 import br.com.meucheckin.ui.state.UiState
@@ -84,15 +85,18 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(GeofenceManager.temPermissaoLocalizacao(context))
             }
 
-            // Quando entra na tela de alarmes (após sincronizar os treinos da API), ajusta janelas e status
-            LaunchedEffect(vm.state, vm.availableTreinos) {
+            // Ao entrar na tela de alarmes, sincroniza janelas e só consulta GPS se localização + treinos estiverem ativos
+            LaunchedEffect(vm.state, vm.availableTreinos, vm.locationTreinos) {
                 if (vm.state == UiState.Alarms) {
                     hasLocationPermission = GeofenceManager.temPermissaoLocalizacao(context)
-                    if (vm.locationCheckinEnabled && hasLocationPermission) {
+                    val temTreinoAtivo = vm.locationTreinos.any { it.enabled }
+                    if (vm.locationCheckinEnabled && temTreinoAtivo && hasLocationPermission) {
                         GeofenceManager.sincronizarMonitoramentoPorJanela(context)
                         GeofenceManager.verificarEExecutarSeNoLocal(context, "AppOpen") { _, _ ->
                             vm.refreshLocationStatus(context)
                         }
+                    } else {
+                        GeofenceManager.sincronizarMonitoramentoPorJanela(context)
                     }
                     vm.refreshLocationStatus(context)
                 }
@@ -129,37 +133,46 @@ class MainActivity : ComponentActivity() {
 
             MeuCheckinTheme {
                 Surface(Modifier.fillMaxSize(), color = ClockDarkBackground) {
-                    when (vm.state) {
-                        UiState.Login -> LoginScreen(vm.error) { email, pass ->
-                            vm.login(email, pass, context)
-                        }
-                        UiState.Loading -> LoadingScreen()
-                        UiState.Alarms -> ClockAlarmsScreen(
-                            alarms = vm.alarms,
-                            perfil = vm.perfilAluno,
-                            availableTreinos = vm.availableTreinos,
-                            isExecuting = vm.isExecutingAction,
-                            feedback = vm.actionFeedback,
-                            locationCheckinEnabled = vm.locationCheckinEnabled,
-                            hasLocationPermission = hasLocationPermission,
-                            locationStatusText = vm.locationStatusText,
-                            onToggleAlarm = { id, en -> vm.toggleAlarm(id, en, context) },
-                            onSaveAlarm = { alarm -> vm.saveAlarm(alarm, context) },
-                            onDeleteAlarm = { id -> vm.deleteAlarm(id, context) },
-                            onTestCheckin = { vm.testarCheckinAgora(context) },
-                            onLogout = vm::logout,
-                            onToggleLocationCheckin = { en ->
-                                vm.toggleLocationCheckin(en, context)
-                                if (en) {
-                                    GeofenceManager.verificarEExecutarSeNoLocal(context, "ToggleOn") { _, _ ->
-                                        vm.refreshLocationStatus(context)
-                                    }
-                                }
-                            },
-                            onRequestLocationPermission = {
-                                fineLocationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    if (vm.showHowToUse && vm.state == UiState.Alarms) {
+                        HowToUseScreen(onClose = vm::dismissHowToUse)
+                    } else {
+                        when (vm.state) {
+                            UiState.Login -> LoginScreen(vm.error) { email, pass ->
+                                vm.login(email, pass, context)
                             }
-                        )
+                            UiState.Loading -> LoadingScreen()
+                            UiState.Alarms -> ClockAlarmsScreen(
+                                alarms = vm.alarms,
+                                perfil = vm.perfilAluno,
+                                availableTreinos = vm.availableTreinos,
+                                isExecuting = vm.isExecutingAction,
+                                feedback = vm.actionFeedback,
+                                locationCheckinEnabled = vm.locationCheckinEnabled,
+                                hasLocationPermission = hasLocationPermission,
+                                locationStatusText = vm.locationStatusText,
+                                locationTreinos = vm.locationTreinos,
+                                onToggleAlarm = { id, en -> vm.toggleAlarm(id, en, context) },
+                                onSaveAlarm = { alarm -> vm.saveAlarm(alarm, context) },
+                                onDeleteAlarm = { id -> vm.deleteAlarm(id, context) },
+                                onTestCheckin = { vm.testarCheckinAgora(context) },
+                                onLogout = vm::logout,
+                                onOpenHowToUse = vm::openHowToUse,
+                                onToggleLocationCheckin = { en ->
+                                    vm.toggleLocationCheckin(en, context)
+                                    if (en) {
+                                        GeofenceManager.verificarEExecutarSeNoLocal(context, "ToggleOn") { _, _ ->
+                                            vm.refreshLocationStatus(context)
+                                        }
+                                    }
+                                },
+                                onRequestLocationPermission = {
+                                    fineLocationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                                },
+                                onSaveLocationTreino = { cfg -> vm.saveLocationTreino(cfg, context) },
+                                onDeleteLocationTreino = { id -> vm.deleteLocationTreino(id, context) },
+                                onToggleLocationTreino = { id, en -> vm.toggleLocationTreino(id, en, context) }
+                            )
+                        }
                     }
                 }
             }

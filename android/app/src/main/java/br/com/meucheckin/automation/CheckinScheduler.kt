@@ -8,10 +8,16 @@ import br.com.meucheckin.data.local.CheckinLogStore
 import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
 import br.com.meucheckin.data.local.TreinoScheduleStore
+import br.com.meucheckin.domain.model.AlarmWindowHelper
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
+/**
+ * Worker periódico de segurança (a cada 60 minutos).
+ * - Não faz chamadas à API nem ao GPS quando não há alarmes/janelas ativas.
+ * - Não dispara notificações de erro em segundo plano.
+ */
 class CheckinWorker(
     private val context: Context,
     workerParams: WorkerParameters
@@ -20,39 +26,51 @@ class CheckinWorker(
     override suspend fun doWork(): Result {
         val secureStore = SecureSessionStore(context)
         val api = ApiClient(secureStore)
-        val alarmStore = TrainingAlarmStore(context)
-        val logStore = CheckinLogStore(context)
+        if (!api.hasSavedCredentials()) return Result.success()
 
-        if (!api.hasSavedCredentials()) {
+        val alarmStore = TrainingAlarmStore(context)
+        val alarmesAtivos = alarmStore.getAlarms().filter { it.enabled }
+        val locationStore = LocationCheckinStore(context)
+        val locationAtivo = locationStore.isEnabled() && locationStore.getTreinos().any { it.enabled }
+
+        // Nada ativo -> encerra sem tocar na rede ou no GPS
+        if (alarmesAtivos.isEmpty() && !locationAtivo) {
             return Result.success()
         }
 
-        // 1. Reagenda alarmes exatos de horário
-        CheckinManager.reagendarAlarmes(context)
-
-        // 2. Sincroniza grade de horários via HTTP leve apenas se o cache tiver > 4 horas (sem usar GPS)
-        val scheduleStore = TreinoScheduleStore(context)
-        if (scheduleStore.needsSync()) {
-            runCatching {
-                val painel = api.get("/api/checkins-treino")
-                scheduleStore.saveFromPainel(painel)
-            }
+        // 1. Reagenda alarmes exatos de horário (operação puramente local)
+        if (alarmesAtivos.isNotEmpty()) {
+            CheckinManager.reagendarAlarmes(context)
         }
 
-        // 3. Sincroniza janela de validação (desliga Geofence fora do horário; ativa dentro)
-        val locationStore = LocationCheckinStore(context)
-        if (locationStore.isEnabled()) {
-            GeofenceManager.sincronizarMonitoramentoPorJanela(context)
-            // Só consulta GPS se estiver dentro da janela ativa e sem check-in agendado/concluído
-            suspendCoroutine { cont ->
-                GeofenceManager.verificarEExecutarSeNoLocal(context, "CheckinSafetyWorker") { _, _ ->
-                    cont.resume(Unit)
+        // 2. Se localização ativa com treinos configurados:
+        //    - Sync da grade via HTTP no máximo 1x ao dia (24h)
+        //    - Sincroniza janelas de Geofence (sem leitura ativa de GPS; o Geofence é o sensor principal)
+        if (locationAtivo) {
+            val scheduleStore = TreinoScheduleStore(context)
+            if (scheduleStore.needsSync(maxAgeMs = 24 * 60 * 60_000L)) {
+                runCatching {
+                    val painel = api.get("/api/checkins-treino")
+                    scheduleStore.saveFromPainel(painel)
                 }
             }
+            GeofenceManager.sincronizarMonitoramentoPorJanela(context)
         }
 
-        // 4. Tenta check-in se estiver no dia/horário de algum alarme configurado
-        CheckinManager.tentarCheckin(context, api, alarmStore, logStore, forcarSeHouverTreino = false)
+        // 3. Alarmes por horário: só chama a API se agora estiver na janela do alarme (erros silenciosos)
+        val agora = System.currentTimeMillis()
+        if (AlarmWindowHelper.existeAlarmeNaJanelaAgora(alarmesAtivos, agora)) {
+            val logStore = CheckinLogStore(context)
+            CheckinManager.tentarCheckinDetalhado(
+                context = context,
+                api = api,
+                alarmStore = alarmStore,
+                logStore = logStore,
+                forcarSeHouverTreino = false,
+                notificarSucesso = true,
+                notificarErros = false
+            )
+        }
 
         return Result.success()
     }
@@ -87,7 +105,7 @@ object CheckinScheduler {
     private const val WORK_NAME = "PeriodicCheckinSafetyWorker"
 
     fun iniciarAgendamentos(context: Context) {
-        val request = PeriodicWorkRequestBuilder<CheckinWorker>(15, TimeUnit.MINUTES)
+        val request = PeriodicWorkRequestBuilder<CheckinWorker>(60, TimeUnit.MINUTES)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -97,7 +115,7 @@ object CheckinScheduler {
 
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }

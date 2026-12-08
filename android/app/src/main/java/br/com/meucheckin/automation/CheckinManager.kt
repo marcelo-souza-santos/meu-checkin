@@ -136,7 +136,17 @@ object CheckinManager {
         logStore: CheckinLogStore,
         forcarSeHouverTreino: Boolean = false
     ): Pair<Boolean, String> {
-        return when (val res = tentarCheckinDetalhado(context, api, alarmStore, logStore, forcarSeHouverTreino, notificar = true)) {
+        return when (
+            val res = tentarCheckinDetalhado(
+                context = context,
+                api = api,
+                alarmStore = alarmStore,
+                logStore = logStore,
+                forcarSeHouverTreino = forcarSeHouverTreino,
+                notificarSucesso = true,
+                notificarErros = true
+            )
+        ) {
             is CheckinExecucaoResultado.Sucesso -> true to res.mensagem
             is CheckinExecucaoResultado.FalhaTemporaria -> false to res.motivo
             is CheckinExecucaoResultado.FalhaDefinitiva -> false to res.motivo
@@ -145,7 +155,7 @@ object CheckinManager {
 
     /**
      * Versão detalhada que distingue falha temporária (rede/janela ainda fechada) de definitiva,
-     * permitindo que o módulo de localização controle retentativas e notificações específicas.
+     * e verifica alarmes ativos ANTES de chamar a API para evitar requisições desnecessárias.
      */
     fun tentarCheckinDetalhado(
         context: Context,
@@ -153,13 +163,19 @@ object CheckinManager {
         alarmStore: TrainingAlarmStore,
         logStore: CheckinLogStore,
         forcarSeHouverTreino: Boolean = false,
-        notificar: Boolean = true
+        notificarSucesso: Boolean = true,
+        notificarErros: Boolean = true
     ): CheckinExecucaoResultado {
+        val alarmesAtivos = alarmStore.getAlarms().filter { it.enabled }
+        if (alarmesAtivos.isEmpty() && !forcarSeHouverTreino) {
+            return CheckinExecucaoResultado.FalhaDefinitiva("Nenhum alarme de treino está ativado no aplicativo.")
+        }
+
         val painel = try {
             api.get("/api/checkins-treino")
         } catch (e: Exception) {
             val msg = "Erro de conexão com a API: ${e.message}"
-            if (notificar) Notifier.notificarErroCheckin(context, msg)
+            if (notificarErros) Notifier.notificarErroCheckin(context, msg)
             return CheckinExecucaoResultado.FalhaTemporaria(msg)
         }
 
@@ -169,11 +185,6 @@ object CheckinManager {
         val todosSlots = extrairTodosSlots(painel)
         if (todosSlots.isEmpty()) {
             return CheckinExecucaoResultado.FalhaDefinitiva("Nenhum treino disponível no momento na plataforma.")
-        }
-
-        val alarmesAtivos = alarmStore.getAlarms().filter { it.enabled }
-        if (alarmesAtivos.isEmpty() && !forcarSeHouverTreino) {
-            return CheckinExecucaoResultado.FalhaDefinitiva("Nenhum alarme de treino está ativado no aplicativo.")
         }
 
         // Procura entre os slots disponíveis aquele que casa com os alarmes ativos
@@ -219,7 +230,7 @@ object CheckinManager {
                 } catch (e: Exception) {
                     val msg = "Falha ao enviar check-in: ${e.message}"
                     logStore.addLog(resultado.scheduleId, resultado.desc, false, msg)
-                    if (notificar) Notifier.notificarErroCheckin(context, msg)
+                    if (notificarErros) Notifier.notificarErroCheckin(context, msg)
                     return CheckinExecucaoResultado.FalhaTemporaria(msg)
                 }
 
@@ -227,7 +238,7 @@ object CheckinManager {
 
                 if (confirmou) {
                     logStore.addLog(resultado.scheduleId, resultado.desc, true, "Check-in automático realizado com sucesso!")
-                    if (notificar) Notifier.notificarCheckinRealizado(context, resultado.desc)
+                    if (notificarSucesso) Notifier.notificarCheckinRealizado(context, resultado.desc)
                     return CheckinExecucaoResultado.Sucesso(
                         mensagem = "Check-in realizado com sucesso para ${resultado.desc}!",
                         scheduleId = resultado.scheduleId,
@@ -238,7 +249,7 @@ object CheckinManager {
                 } else {
                     val erroMsg = "API recusou com HTTP ${postResult.first}"
                     logStore.addLog(resultado.scheduleId, resultado.desc, false, "$erroMsg: ${postResult.second}")
-                    if (notificar) Notifier.notificarErroCheckin(context, erroMsg)
+                    if (notificarErros) Notifier.notificarErroCheckin(context, erroMsg)
                     return if (postResult.first >= 500 || postResult.first == 429 || postResult.first == 0) {
                         CheckinExecucaoResultado.FalhaTemporaria(erroMsg)
                     } else {

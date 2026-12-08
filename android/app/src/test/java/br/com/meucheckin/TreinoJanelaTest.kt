@@ -1,6 +1,7 @@
 package br.com.meucheckin
 
 import br.com.meucheckin.data.local.TreinoScheduleStore
+import br.com.meucheckin.domain.model.LocationTreinoConfig
 import br.com.meucheckin.domain.model.TreinoJanelaHelper
 import br.com.meucheckin.domain.model.TreinoSlotCache
 import org.json.JSONObject
@@ -147,5 +148,34 @@ class TreinoJanelaTest {
         assertEquals("22:00", loaded[0].horarioFim)
         assertFalse(loaded[0].jaRealizado)
         assertTrue(loaded[1].jaRealizado)
+    }
+
+    @Test
+    fun construirJanelas_comConfigs_respeitaTreinosEDiasSelecionados() {
+        val agora = calAt(2026, Calendar.DECEMBER, 8, 19, 50) // Terça (diaSemana=2)
+        val configs = listOf(
+            LocationTreinoConfig(id = "1", titulo = "Gi", horarioInicio = "20:00", horarioFim = "22:00", diasSemana = setOf(2), enabled = true),
+            LocationTreinoConfig(id = "2", titulo = "Manhã", horarioInicio = "09:00", horarioFim = "10:30", diasSemana = setOf(2), enabled = false),
+            LocationTreinoConfig(id = "3", titulo = "Extra", horarioInicio = "16:00", horarioFim = "17:30", diasSemana = setOf(6), enabled = true)
+        )
+
+        val janelas = TreinoJanelaHelper.construirJanelasPendentes(emptyList(), agora, configs = configs)
+        val ativas = TreinoJanelaHelper.janelasAtivasAgora(janelas, agora)
+        assertEquals(1, ativas.size)
+        assertEquals("20:00", ativas[0].horarioInicio)
+
+        // Lista vazia ou tudo desligado -> zero janelas
+        assertTrue(TreinoJanelaHelper.construirJanelasPendentes(emptyList(), agora, configs = emptyList()).isEmpty())
+    }
+
+    @Test
+    fun localizacaoConfiavel_rejeitaCacheAntigoEImprecisao() {
+        val agora = calAt(2026, Calendar.DECEMBER, 8, 20, 0)
+        // Fix de 10 min atrás -> inválido
+        assertFalse(TreinoJanelaHelper.localizacaoConfiavel(agora - 10 * 60_000L, 20f, agora))
+        // Precisão de 300m -> inválido
+        assertFalse(TreinoJanelaHelper.localizacaoConfiavel(agora - 15_000L, 300f, agora))
+        // Fix de 30s atrás e precisão de 25m -> válido
+        assertTrue(TreinoJanelaHelper.localizacaoConfiavel(agora - 30_000L, 25f, agora))
     }
 }
