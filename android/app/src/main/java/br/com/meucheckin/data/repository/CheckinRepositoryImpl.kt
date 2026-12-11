@@ -2,13 +2,9 @@ package br.com.meucheckin.data.repository
 
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.local.CheckinLogStore
-import br.com.meucheckin.data.local.LocationCheckinStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
-import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.domain.model.AlunoPerfil
 import br.com.meucheckin.domain.model.CheckinLog
-import br.com.meucheckin.domain.model.LocationCheckin
-import br.com.meucheckin.domain.model.LocationTreinoConfig
 import br.com.meucheckin.domain.model.TrainingAlarm
 import br.com.meucheckin.domain.model.TreinoOpcao
 import org.json.JSONObject
@@ -16,9 +12,7 @@ import org.json.JSONObject
 class CheckinRepositoryImpl(
     private val api: ApiClient,
     private val alarmStore: TrainingAlarmStore,
-    private val logStore: CheckinLogStore,
-    private val locationStore: LocationCheckinStore,
-    private val scheduleStore: TreinoScheduleStore? = null
+    private val logStore: CheckinLogStore
 ) : CheckinRepository {
 
     override fun hasSavedCredentials(): Boolean = api.hasSavedCredentials()
@@ -58,7 +52,6 @@ class CheckinRepositoryImpl(
     override fun getTreinosDisponiveis(): List<TreinoOpcao> {
         return try {
             val painel = api.get("/api/checkins-treino")
-            scheduleStore?.saveFromPainel(painel)
             val lista = mutableListOf<TreinoOpcao>()
 
             fun extrair(obj: JSONObject?) {
@@ -116,17 +109,4 @@ class CheckinRepositoryImpl(
     }
 
     override fun getLogs(): List<CheckinLog> = logStore.getLogs()
-
-    // Location check-in (geofence)
-    override fun getLocationCheckin(): LocationCheckin = locationStore.get()
-    override fun saveLocationCheckin(checkin: LocationCheckin) = locationStore.save(checkin)
-    override fun isLocationCheckinEnabled(): Boolean = locationStore.isEnabled()
-    override fun setLocationCheckinEnabled(enabled: Boolean) = locationStore.setEnabled(enabled)
-    override fun getLocationTreinos(): List<LocationTreinoConfig> = locationStore.getTreinos()
-    override fun saveLocationTreino(config: LocationTreinoConfig) = locationStore.saveTreino(config)
-    override fun deleteLocationTreino(id: String) = locationStore.deleteTreino(id)
-    override fun toggleLocationTreino(id: String, enabled: Boolean) = locationStore.toggleTreino(id, enabled)
-    override fun inicializarLocationTreinosPadrao(grade: List<TreinoOpcao>): List<LocationTreinoConfig> =
-        locationStore.inicializarTreinosPadraoSeNecessario(grade)
 }
-

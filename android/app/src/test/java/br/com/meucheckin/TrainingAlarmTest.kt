@@ -16,6 +16,7 @@ class TrainingAlarmTest {
         assertEquals(10, alarm.offsetMinutos)
         assertTrue(alarm.variacaoRandomica)
         assertTrue(alarm.enabled)
+        assertFalse(alarm.exigirLocalizacao)
     }
 
     @Test
@@ -27,7 +28,8 @@ class TrainingAlarmTest {
             diasSemana = setOf(2, 4),
             offsetMinutos = 15,
             variacaoRandomica = false,
-            enabled = false
+            enabled = false,
+            exigirLocalizacao = true
         )
 
         val json = original.toJson()
@@ -40,6 +42,14 @@ class TrainingAlarmTest {
         assertEquals(original.offsetMinutos, restored.offsetMinutos)
         assertEquals(original.variacaoRandomica, restored.variacaoRandomica)
         assertEquals(original.enabled, restored.enabled)
+        assertTrue(restored.exigirLocalizacao)
+    }
+
+    @Test
+    fun fromJson_legacyWithoutLocationField_defaultsToFalse() {
+        val legacyJson = JSONObject("""{"titulo":"Gi","horarioTreino":"20:00","diasSemana":[1,3]}""")
+        val alarm = TrainingAlarm.fromJson(legacyJson)
+        assertFalse(alarm.exigirLocalizacao)
     }
 
     @Test
@@ -49,4 +59,3 @@ class TrainingAlarmTest {
         assertEquals(setOf(1, 3, 5), alarm.diasSemana)
     }
 }
-

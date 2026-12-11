@@ -9,7 +9,6 @@ import br.com.meucheckin.alarm.CheckinAlarmReceiver
 import br.com.meucheckin.data.ApiClient
 import br.com.meucheckin.data.local.CheckinLogStore
 import br.com.meucheckin.data.local.TrainingAlarmStore
-import br.com.meucheckin.data.local.TreinoScheduleStore
 import br.com.meucheckin.domain.model.TrainingAlarm
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -26,7 +25,12 @@ sealed interface CheckinElegibilidade {
     data class SemAlarme(val motivo: String) : CheckinElegibilidade
     data class JanelaFechada(val motivo: String) : CheckinElegibilidade
     data class AguardandoHorario(val minutosRestantes: Long) : CheckinElegibilidade
-    data class ProntoParaCheckin(val scheduleId: Int, val dataTreino: String, val desc: String) : CheckinElegibilidade
+    data class ProntoParaCheckin(
+        val scheduleId: Int,
+        val dataTreino: String,
+        val desc: String,
+        val exigirLocalizacao: Boolean = false
+    ) : CheckinElegibilidade
 }
 
 sealed interface CheckinExecucaoResultado {
@@ -122,14 +126,18 @@ object CheckinManager {
             return CheckinElegibilidade.JanelaFechada("A janela de check-in não está aberta na API no momento.")
         }
 
-        return CheckinElegibilidade.ProntoParaCheckin(scheduleId, dataTreino, desc)
+        return CheckinElegibilidade.ProntoParaCheckin(
+            scheduleId = scheduleId,
+            dataTreino = dataTreino,
+            desc = desc,
+            exigirLocalizacao = alarmeCorrespondente?.exigirLocalizacao ?: false
+        )
     }
 
     /**
-     * Tenta efetuar o check-in do dia comparando os treinos disponíveis na API
-     * (verificando tanto main.slot quanto upcoming) com os alarmes configurados pelo usuário.
+     * Tenta efetuar o check-in comparando os treinos disponíveis na API com os alarmes ativos.
      */
-    fun tentarCheckin(
+    suspend fun tentarCheckin(
         context: Context,
         api: ApiClient,
         alarmStore: TrainingAlarmStore,
@@ -154,17 +162,18 @@ object CheckinManager {
     }
 
     /**
-     * Versão detalhada que distingue falha temporária (rede/janela ainda fechada) de definitiva,
-     * e verifica alarmes ativos ANTES de chamar a API para evitar requisições desnecessárias.
+     * Verifica alarmes ativos ANTES de chamar a API e, caso o alarme exija localização,
+     * valida pontualmente a presença na academia antes de enviar o check-in.
      */
-    fun tentarCheckinDetalhado(
+    suspend fun tentarCheckinDetalhado(
         context: Context,
         api: ApiClient,
         alarmStore: TrainingAlarmStore,
         logStore: CheckinLogStore,
         forcarSeHouverTreino: Boolean = false,
         notificarSucesso: Boolean = true,
-        notificarErros: Boolean = true
+        notificarErros: Boolean = true,
+        locationChecker: suspend (Context) -> Boolean = { LocationVerifier.verificarSeEstaNaAcademia(it) }
     ): CheckinExecucaoResultado {
         val alarmesAtivos = alarmStore.getAlarms().filter { it.enabled }
         if (alarmesAtivos.isEmpty() && !forcarSeHouverTreino) {
@@ -179,15 +188,11 @@ object CheckinManager {
             return CheckinExecucaoResultado.FalhaTemporaria(msg)
         }
 
-        // Atualiza cache local de horários sempre que consultar o painel
-        runCatching { TreinoScheduleStore(context).saveFromPainel(painel) }
-
         val todosSlots = extrairTodosSlots(painel)
         if (todosSlots.isEmpty()) {
             return CheckinExecucaoResultado.FalhaDefinitiva("Nenhum treino disponível no momento na plataforma.")
         }
 
-        // Procura entre os slots disponíveis aquele que casa com os alarmes ativos
         var melhorResultado: CheckinElegibilidade? = null
         for (slot in todosSlots) {
             val res = avaliarElegibilidade(slot, alarmesAtivos, forcarSeHouverTreino)
@@ -220,6 +225,16 @@ object CheckinManager {
                     "Aguardando horário estimado de check-in (~${resultado.minutosRestantes} min restantes)."
                 )
             is CheckinElegibilidade.ProntoParaCheckin -> {
+                // Verifica localização pontual somente se configurado neste alarme (e não for teste manual)
+                if (!forcarSeHouverTreino && resultado.exigirLocalizacao) {
+                    val naAcademia = locationChecker(context)
+                    if (!naAcademia) {
+                        val msg = "Check-in ignorado: usuário fora da academia para ${resultado.desc}."
+                        logStore.addLog(resultado.scheduleId, resultado.desc, false, msg)
+                        return CheckinExecucaoResultado.FalhaDefinitiva(msg)
+                    }
+                }
+
                 val body = JSONObject().apply {
                     put("schedule_id", resultado.scheduleId)
                     put("data_treino", resultado.dataTreino)
@@ -262,7 +277,6 @@ object CheckinManager {
 
     fun verificarConfirmacao(respJsonStr: String, scheduleId: Int): Boolean {
         val json = runCatching { JSONObject(respJsonStr) }.getOrNull() ?: return false
-        // 1. Checa no history
         val history = json.optJSONArray("history")
         if (history != null) {
             for (i in 0 until history.length()) {
@@ -272,7 +286,6 @@ object CheckinManager {
                 }
             }
         }
-        // 2. Checa no upcoming
         val upcoming = json.optJSONArray("upcoming")
         if (upcoming != null) {
             for (i in 0 until upcoming.length()) {
@@ -282,7 +295,6 @@ object CheckinManager {
                 }
             }
         }
-        // 3. Checa no main.slot
         val mainSlot = json.optJSONObject("main")?.optJSONObject("slot")
         if (mainSlot?.optInt("schedule_id") == scheduleId && !mainSlot.isNull("checkin")) {
             return true
@@ -312,7 +324,6 @@ object CheckinManager {
         val todosAlarmes = alarmStore.getAlarms()
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
-        // 1. Cancela explicitamente qualquer alarme desativado ou removido no Android
         for (alarme in todosAlarmes) {
             if (!alarme.enabled) {
                 for (dia in 1..7) {
@@ -335,15 +346,11 @@ object CheckinManager {
             }
         }
 
-        // 2. Filtra SOMENTE os que estão ATIVOS (switch ligado)
         val alarmesAtivos = todosAlarmes.filter { it.enabled }
-        if (alarmesAtivos.isEmpty()) {
-            return
-        }
+        if (alarmesAtivos.isEmpty()) return
 
         val agora = Calendar.getInstance()
 
-        // Para cada dia da semana e alarme ativo, encontra a próxima ocorrência
         for (alarme in alarmesAtivos) {
             val partes = alarme.horarioTreino.split(":")
             val hora = partes.getOrNull(0)?.toIntOrNull() ?: 9
@@ -407,7 +414,7 @@ object CheckinManager {
                             pendingIntent
                         )
                     }
-                } catch (e: SecurityException) {
+                } catch (_: SecurityException) {
                     // Sem permissão de alarme exato ainda, o WorkManager cobrirá
                 }
             }

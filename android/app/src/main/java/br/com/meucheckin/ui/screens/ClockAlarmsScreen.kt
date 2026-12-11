@@ -17,10 +17,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import br.com.meucheckin.domain.model.AlunoPerfil
-import br.com.meucheckin.domain.model.LocationTreinoConfig
 import br.com.meucheckin.domain.model.TrainingAlarm
 import br.com.meucheckin.domain.model.TreinoOpcao
-import br.com.meucheckin.ui.components.LocationCheckinCard
 import br.com.meucheckin.ui.components.NativeClockCard
 import br.com.meucheckin.ui.components.SelectTreinoDialog
 import br.com.meucheckin.ui.theme.*
@@ -33,33 +31,21 @@ fun ClockAlarmsScreen(
     availableTreinos: List<TreinoOpcao>,
     isExecuting: Boolean,
     feedback: String?,
-    locationCheckinEnabled: Boolean,
     hasLocationPermission: Boolean,
-    locationStatusText: String,
-    locationTreinos: List<LocationTreinoConfig>,
     onToggleAlarm: (String, Boolean) -> Unit,
     onSaveAlarm: (TrainingAlarm) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onTestCheckin: () -> Unit,
     onLogout: () -> Unit,
     onOpenHowToUse: () -> Unit,
-    onToggleLocationCheckin: (Boolean) -> Unit,
-    onRequestLocationPermission: () -> Unit,
-    onSaveLocationTreino: (LocationTreinoConfig) -> Unit,
-    onDeleteLocationTreino: (String) -> Unit,
-    onToggleLocationTreino: (String, Boolean) -> Unit
+    onRequestLocationPermission: () -> Unit
 ) {
     var expandedAlarmId by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
 
-    // Estado para criar/editar alarme por horário
     var draftNewAlarm by remember { mutableStateOf<TrainingAlarm?>(null) }
     var selectTreinoDialogOpen by remember { mutableStateOf(false) }
     var pickingForExistingAlarmId by remember { mutableStateOf<String?>(null) }
-
-    // Estado para adicionar/trocar treino no modo localização
-    var pickingForLocationMode by remember { mutableStateOf(false) }
-    var pickingForLocationTreinoId by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         containerColor = ClockDarkBackground,
@@ -80,7 +66,7 @@ fun ClockAlarmsScreen(
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    "v2.3",
+                                    "v3.0",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = ClockPillBlue,
@@ -139,8 +125,6 @@ fun ClockAlarmsScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    pickingForLocationMode = false
-                    pickingForLocationTreinoId = null
                     pickingForExistingAlarmId = null
                     selectTreinoDialogOpen = true
                 },
@@ -149,7 +133,7 @@ fun ClockAlarmsScreen(
                 shape = CircleShape,
                 modifier = Modifier.size(56.dp)
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Adicionar Alarme", modifier = Modifier.size(28.dp))
+                Icon(Icons.Default.Add, contentDescription = "Adicionar Agendamento", modifier = Modifier.size(28.dp))
             }
         }
     ) { padding ->
@@ -160,35 +144,6 @@ fun ClockAlarmsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Seção: Check-in por Localização
-            item {
-                Spacer(Modifier.height(4.dp))
-                LocationCheckinCard(
-                    enabled = locationCheckinEnabled,
-                    hasPermission = hasLocationPermission,
-                    statusText = locationStatusText,
-                    treinos = locationTreinos,
-                    onToggle = onToggleLocationCheckin,
-                    onRequestPermission = onRequestLocationPermission,
-                    onOpenHowToUse = onOpenHowToUse,
-                    onAddTreino = {
-                        pickingForLocationMode = true
-                        pickingForLocationTreinoId = null
-                        selectTreinoDialogOpen = true
-                    },
-                    onSelectTreinoForConfig = { cfgId ->
-                        pickingForLocationMode = true
-                        pickingForLocationTreinoId = cfgId
-                        selectTreinoDialogOpen = true
-                    },
-                    onToggleTreino = onToggleLocationTreino,
-                    onSaveTreino = onSaveLocationTreino,
-                    onDeleteTreino = onDeleteLocationTreino
-                )
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = ClockTextDim.copy(alpha = 0.2f))
-            }
-
             if (feedback != null) {
                 item {
                     Card(
@@ -206,7 +161,6 @@ fun ClockAlarmsScreen(
                 }
             }
 
-            // Se estiver criando um novo alarme rascunho
             if (draftNewAlarm != null) {
                 item {
                     Text(
@@ -219,9 +173,10 @@ fun ClockAlarmsScreen(
                     NativeClockCard(
                         alarm = draftNewAlarm!!,
                         isExpanded = true,
+                        hasLocationPermission = hasLocationPermission,
+                        onRequestLocationPermission = onRequestLocationPermission,
                         onCardClick = {},
                         onOpenTreinoSelect = {
-                            pickingForLocationMode = false
                             pickingForExistingAlarmId = "DRAFT"
                             selectTreinoDialogOpen = true
                         },
@@ -243,11 +198,11 @@ fun ClockAlarmsScreen(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = 24.dp),
+                            .padding(top = 48.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            "Nenhum alarme por horário configurado.\nToque em + para adicionar um agendamento fixo.",
+                            "Nenhum agendamento de check-in configurado.\nToque em + para adicionar os treinos que você frequenta.",
                             color = ClockTextDim,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
@@ -260,11 +215,12 @@ fun ClockAlarmsScreen(
                 NativeClockCard(
                     alarm = alarm,
                     isExpanded = isExpanded,
+                    hasLocationPermission = hasLocationPermission,
+                    onRequestLocationPermission = onRequestLocationPermission,
                     onCardClick = {
                         expandedAlarmId = if (isExpanded) null else alarm.id
                     },
                     onOpenTreinoSelect = {
-                        pickingForLocationMode = false
                         pickingForExistingAlarmId = alarm.id
                         selectTreinoDialogOpen = true
                     },
@@ -288,7 +244,7 @@ fun ClockAlarmsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        "Meu Check-in v2.3",
+                        "Meu Check-in v3.0",
                         fontSize = 12.sp,
                         color = ClockTextDim
                     )
@@ -304,26 +260,7 @@ fun ClockAlarmsScreen(
             onDismiss = { selectTreinoDialogOpen = false },
             onSelect = { opcao ->
                 selectTreinoDialogOpen = false
-                if (pickingForLocationMode) {
-                    val existId = pickingForLocationTreinoId
-                    val existing = if (existId != null) locationTreinos.find { it.id == existId } else null
-                    val updated = if (existing != null) {
-                        existing.copy(
-                            titulo = opcao.tipoTreino,
-                            horarioInicio = opcao.horarioInicio,
-                            horarioFim = opcao.horarioFim.ifBlank { existing.horarioFim }
-                        )
-                    } else {
-                        LocationTreinoConfig(
-                            titulo = opcao.tipoTreino,
-                            horarioInicio = opcao.horarioInicio,
-                            horarioFim = opcao.horarioFim.ifBlank { "21:30" },
-                            diasSemana = setOf(opcao.diaSemana),
-                            enabled = true
-                        )
-                    }
-                    onSaveLocationTreino(updated)
-                } else if (pickingForExistingAlarmId == "DRAFT") {
+                if (pickingForExistingAlarmId == "DRAFT") {
                     draftNewAlarm = draftNewAlarm?.copy(
                         titulo = opcao.tipoTreino,
                         horarioTreino = opcao.horarioInicio
@@ -344,7 +281,8 @@ fun ClockAlarmsScreen(
                         diasSemana = setOf(opcao.diaSemana),
                         offsetMinutos = 10,
                         variacaoRandomica = true,
-                        enabled = true
+                        enabled = true,
+                        exigirLocalizacao = false
                     )
                 }
             }

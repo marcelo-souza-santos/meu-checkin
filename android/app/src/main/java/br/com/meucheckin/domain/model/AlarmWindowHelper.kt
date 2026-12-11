@@ -10,6 +10,17 @@ object AlarmWindowHelper {
     private const val ANTECEDENCIA_MS = 5 * 60_000L
     private const val TOLERANCIA_POS_MS = 30 * 60_000L
 
+    fun toIsoDayOfWeek(calendarDayOfWeek: Int): Int = when (calendarDayOfWeek) {
+        Calendar.MONDAY -> 1
+        Calendar.TUESDAY -> 2
+        Calendar.WEDNESDAY -> 3
+        Calendar.THURSDAY -> 4
+        Calendar.FRIDAY -> 5
+        Calendar.SATURDAY -> 6
+        Calendar.SUNDAY -> 7
+        else -> 1
+    }
+
     fun existeAlarmeNaJanelaAgora(
         alarmesAtivos: List<TrainingAlarm>,
         agoraMillis: Long = System.currentTimeMillis()
@@ -17,7 +28,7 @@ object AlarmWindowHelper {
         if (alarmesAtivos.isEmpty()) return false
 
         val calAgora = Calendar.getInstance().apply { timeInMillis = agoraMillis }
-        val hojeIso = TreinoJanelaHelper.toIsoDayOfWeek(calAgora.get(Calendar.DAY_OF_WEEK))
+        val hojeIso = toIsoDayOfWeek(calAgora.get(Calendar.DAY_OF_WEEK))
 
         for (alarme in alarmesAtivos) {
             if (!alarme.enabled || !alarme.diasSemana.contains(hojeIso)) continue

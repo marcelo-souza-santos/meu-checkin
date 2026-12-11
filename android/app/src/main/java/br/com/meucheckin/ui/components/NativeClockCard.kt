@@ -23,6 +23,8 @@ import br.com.meucheckin.ui.theme.*
 fun NativeClockCard(
     alarm: TrainingAlarm,
     isExpanded: Boolean,
+    hasLocationPermission: Boolean,
+    onRequestLocationPermission: () -> Unit,
     onCardClick: () -> Unit,
     onOpenTreinoSelect: () -> Unit,
     onToggle: (Boolean) -> Unit,
@@ -33,6 +35,7 @@ fun NativeClockCard(
     var tituloState by remember(alarm) { mutableStateOf(alarm.titulo) }
     var offsetState by remember(alarm) { mutableStateOf(alarm.offsetMinutos) }
     var randomJitterState by remember(alarm) { mutableStateOf(alarm.variacaoRandomica) }
+    var exigirLocalizacaoState by remember(alarm) { mutableStateOf(alarm.exigirLocalizacao) }
     val diasState = remember(alarm) {
         mutableStateMapOf<Int, Boolean>().apply {
             (1..7).forEach { put(it, alarm.diasSemana.contains(it)) }
@@ -61,7 +64,8 @@ fun NativeClockCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${AlarmFormatters.formatDiasCompacto(alarm.diasSemana)} • ${alarm.titulo}",
+                    text = "${AlarmFormatters.formatDiasCompacto(alarm.diasSemana)} • ${alarm.titulo}" +
+                        if (alarm.exigirLocalizacao) " 📍" else "",
                     fontSize = 14.sp,
                     color = ClockTextDim,
                     fontWeight = FontWeight.Medium
@@ -238,6 +242,54 @@ fun NativeClockCard(
                         )
                     }
 
+                    Spacer(Modifier.height(10.dp))
+
+                    // Switch: Exigir localização na academia (opcional)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ClockChipBg)
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Exigir localização na academia 📍",
+                                color = ClockTextLight,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                if (!hasLocationPermission && exigirLocalizacaoState)
+                                    "Permissão de localização necessária para ativar."
+                                else
+                                    "Só faz check-in se você estiver no CT Pablo Forlan BJJ (raio 200m).",
+                                color = if (!hasLocationPermission && exigirLocalizacaoState) ClockDeleteRed else ClockTextDim,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = exigirLocalizacaoState && hasLocationPermission,
+                            onCheckedChange = { checked ->
+                                if (checked && !hasLocationPermission) {
+                                    exigirLocalizacaoState = true
+                                    onRequestLocationPermission()
+                                } else {
+                                    exigirLocalizacaoState = checked
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ClockPillBlue,
+                                checkedTrackColor = Color(0xFF1D556F),
+                                uncheckedThumbColor = ClockTextDim,
+                                uncheckedTrackColor = Color(0xFF2C2F36)
+                            )
+                        )
+                    }
+
                     Spacer(Modifier.height(20.dp))
 
                     // Barra inferior de botões: Excluir / Salvar
@@ -262,7 +314,8 @@ fun NativeClockCard(
                                     diasSemana = if (selectedDays.isEmpty()) setOf(1, 3, 5) else selectedDays,
                                     offsetMinutos = offsetState,
                                     variacaoRandomica = randomJitterState,
-                                    enabled = true
+                                    enabled = true,
+                                    exigirLocalizacao = exigirLocalizacaoState && hasLocationPermission
                                 )
                                 onSave(updated)
                             },

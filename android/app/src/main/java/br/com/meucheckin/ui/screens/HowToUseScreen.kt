@@ -15,8 +15,8 @@ import androidx.compose.ui.unit.sp
 import br.com.meucheckin.ui.theme.*
 
 /**
- * Guia informativo explicando os modos de check-in, configuração,
- * janelas de economia de bateria, notificações e privacidade.
+ * Guia informativo da versão unificada (v3.0).
+ * Explica o agendamento único, a opção opcional de localização, economia de bateria e privacidade.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,42 +57,39 @@ fun HowToUseScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             InfoSectionCard(
-                titulo = "1. Os dois tipos de check-in",
-                corpo = "• ⏰ Por horário (alarmes): você escolhe o treino, os dias da semana e quantos minutos após o início o check-in deve ser feito. Funciona sem localização, com variação humanizada opcional.\n\n" +
-                    "• 📍 Por localização: o app detecta quando você chega ao CT Pablo Forlan BJJ e faz o check-in automaticamente entre 1 e 15 minutos depois (sempre dentro do horário da aula), apenas nos treinos e dias que você deixar ativados."
+                titulo = "1. Como funciona o Check-in Automático",
+                corpo = "Agora tudo funciona em um único lugar através dos seus agendamentos de treino.\n\n" +
+                    "Para cada treino que você frequenta, você define o horário, os dias da semana, o tempo após o início e se deseja ativar a variação humana (jitter) e/ou a verificação de localização."
             )
 
             InfoSectionCard(
-                titulo = "2. Como configurar",
-                corpo = "• Por localização: ative o card no topo da tela, conceda a permissão de localização \"Permitir o tempo todo\" e revise os treinos pré-selecionados (desative ou exclua os que você não frequenta).\n\n" +
-                    "• Por horário: toque no botão + no canto inferior direito, escolha o treino da academia, marque os dias da semana e toque em Salvar."
+                titulo = "2. Localização opcional (📍)",
+                corpo = "• Desativada (padrão): no horário agendado, o check-in é feito automaticamente de qualquer lugar.\n\n" +
+                    "• Ativada (\"Exigir localização na academia\"): no momento exato em que o alarme disparar, o app verifica se você está no CT Pablo Forlan BJJ (raio de 200 m).\n" +
+                    "  – Se estiver na academia: o check-in é confirmado! 🥋\n" +
+                    "  – Se não estiver lá (ex.: faltou no dia): o check-in não é feito e nenhuma notificação é exibida."
             )
 
             InfoSectionCard(
-                titulo = "3. Quando a localização é verificada",
-                corpo = "Para economizar bateria, o monitoramento só fica ativo de 15 minutos antes até 15 minutos depois de cada treino configurado (por exemplo: treino das 20:00 às 22:00 → monitoramento das 19:45 às 22:15).\n\n" +
-                    "Fora desses horários — ou assim que o check-in do treino já for concluído — o Geofence e o GPS são desligados automaticamente."
+                titulo = "3. Como criar um agendamento",
+                corpo = "1. Toque no botão + no canto inferior direito.\n" +
+                    "2. Escolha o treino da grade da academia.\n" +
+                    "3. Selecione os dias da semana, o atraso após o início e ative \"Exigir localização na academia\" se desejar.\n" +
+                    "4. Toque em Salvar."
             )
 
             InfoSectionCard(
-                titulo = "4. Notificações no celular",
-                corpo = "• Chegada detectada 📍: confirma que você está na academia e informa o horário humanizado previsto.\n" +
-                    "• Check-in realizado 🥋: confirma que sua presença foi registrada na API.\n" +
-                    "• Tentando novamente 🔄: se a API estiver iniciando ou sem sinal momentâneo, tenta até 3 vezes.\n" +
-                    "• Erro ⚠️: só é exibido se sua chegada já estava confirmada dentro do horário e todas as tentativas falharem."
+                titulo = "4. Economia de bateria",
+                corpo = "Não há monitoramento contínuo de GPS nem chamadas à API fora do horário dos seus treinos.\n\n" +
+                    "A localização só é consultada pontualmente quando um agendamento com o ícone 📍 dispara."
             )
 
             InfoSectionCard(
-                titulo = "5. Dicas e solução de problemas",
-                corpo = "• Mantenha as notificações permitidas para acompanhar as confirmações.\n" +
-                    "• Evite \"Forçar parada\" do aplicativo nas configurações do Android.\n" +
-                    "• Em aparelhos Xiaomi, Samsung ou Motorola, desative a restrição agressiva de bateria para o Meu Check-in.\n" +
-                    "• A opção \"Testar check-in agora\" no menu (⋮) faz uma verificação manual imediata a qualquer momento."
-            )
-
-            InfoSectionCard(
-                titulo = "6. Privacidade",
-                corpo = "Sua localização é processada apenas dentro do seu aparelho para verificar a distância até a academia. Nenhuma coordenada é enviada ou armazenada em servidores externos."
+                titulo = "5. Dicas e privacidade",
+                corpo = "• Mantenha as notificações permitidas para acompanhar confirmações e falhas.\n" +
+                    "• Se ativar a localização em algum treino, conceda a permissão \"Permitir o tempo todo\".\n" +
+                    "• \"Testar check-in agora\" no menu (⋮) executa um check-in imediato ignorando horário e localização.\n" +
+                    "• Sua posição é processada apenas no aparelho para conferir a distância da academia; nada é enviado ao servidor além do check-in."
             )
 
             Spacer(Modifier.height(4.dp))
